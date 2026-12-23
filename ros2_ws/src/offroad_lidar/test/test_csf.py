@@ -1,0 +1,73 @@
+import importlib.util
+from pathlib import Path
+import sys
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import numpy as np
+import pytest
+
+from csf import ClothMap, inflate, occupancy
+from offroad_cloth import simulate
+
+
+BARAKUDA = Path(__file__).resolve().parents[4] / 'nav_stack/src/Barakuda'
+CONFIG = BARAKUDA / 'barakuda_bringup/config/lidarsimtuned'
+
+
+def original_inflation(layer, options):
+    """Run the original SciPy plugin with CPU arrays at its CuPy boundaries."""
+    source = BARAKUDA / ('elevation_mapping_cupy/elevation_mapping_cupy/script/'
+                         'elevation_mapping_cupy/plugins/inflation.py')
+    spec = importlib.util.spec_from_file_location('reference.inflation', source)
+    module = importlib.util.module_from_spec(spec)
+    shim = SimpleNamespace(ndarray=np.ndarray, asnumpy=np.asarray, asarray=np.asarray)
+    with patch.dict(sys.modules, {'cupy': shim,
+                                  'reference.plugin_manager': SimpleNamespace(PluginBase=object)}):
+        spec.loader.exec_module(module)
+    plugin = module.Inflation(**options)
+    plugin.get_layer_data = lambda *args: layer
+    with patch.dict(np.__dict__, {'bool': np.bool_}):
+        return plugin(None, [], None, [], None, [])
+
+
+@pytest.mark.parametrize('scene', ['easy', 'medium', 'hard'])
+def test_profile_and_inflation(scene):
+    mapper = ClothMap(CONFIG / f'emc_plugin_config_{scene}.yaml', 200, .15)
+    values = np.random.default_rng(42).uniform(-.1, .32, (30, 30)).astype(np.float32)
+    values[2, 2] = np.nan
+    values[10, 10] = .8
+    np.testing.assert_array_equal(inflate(values, mapper.options),
+                                  original_inflation(values, mapper.options))
+    xy = np.arange(-1.5, 1.5, .1) + .01
+    x, y = np.meshgrid(xy, xy)
+    points = np.column_stack((x.ravel(), y.ravel(), np.full(x.size, -.49)))
+    grid, valid = mapper.update(points, points, np.zeros(3))
+    assert valid and not (grid == 100).any()
+    assert not mapper.update(points[:99], points[:99], np.zeros(3))[1]
+
+
+def test_cloth_force_and_free_fall():
+    # One step with no springs, plus a two-cell case after the left particle sticks.
+    grid = np.array([[0., 1., np.inf, np.inf]], dtype=np.float32)
+    np.testing.assert_allclose(simulate(grid, 0., .5, 1, 1, False), -.475, atol=1e-6)
+    result = simulate(grid, 0., .5, 1, 21, False)
+    assert result[0, 0] == 0
+    assert 0 < result[0, 1] < result[0, 3]
+
+
+def test_cost_thresholds():
+    np.testing.assert_array_equal(occupancy(np.array([np.nan, -1, .15, .22, .29, .3])),
+                                  [-1, -1, 0, 50, 99, 100])
+
+
+def test_local_and_global_layers():
+    mapper = ClothMap(CONFIG / 'emc_plugin_config_easy.yaml', 200, .15)
+    mapper.memory.fill(0.)
+    mapper.memory[100, 100] = .5
+    local = mapper.local_grid()
+    global_map, valid = mapper.update(np.empty((0, 3)), np.empty((0, 3)), np.zeros(3))
+    assert not valid
+    assert local[100, 100] == global_map[100, 100] == 100
+    assert local[100, 102] == 0 and global_map[100, 102] == 100
+    assert global_map[100, 103] == 0

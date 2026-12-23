@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
+from pathlib import Path
 from array import array
+from ament_index_python.packages import get_package_share_directory
 from collections import deque
 
 import numpy as np
@@ -120,6 +122,15 @@ class Terrain(Node):
         if not np.isfinite(self.memory) or self.memory <= 0 or not 0 < self.slope < 90:
             raise ValueError('Invalid map memory or slope')
         self.surface = ElevationMap(668, .15, self.step, self.memory, self.slope)
+        scene = self.declare_parameter('scene', 'baseline').value
+        self.cloth = None
+        if scene != 'baseline':
+            from csf import ClothMap
+            if scene not in ('easy', 'medium', 'hard'):
+                raise ValueError(f'Unsupported scene: {scene}')
+            config = Path(get_package_share_directory('offroad_lidar')) / 'config'
+            self.cloth = ClothMap(config / f'emc_plugin_config_{scene}.yaml',
+                                  self.surface.size, self.surface.resolution)
         self.elevation = self.create_publisher(PointCloud2, 'elevation', 1)
         self.steady = Clock(clock_type=ClockType.STEADY_TIME)
         self.last_clock = self.get_clock().now()
@@ -129,6 +140,7 @@ class Terrain(Node):
         qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         self.navigation = self.declare_parameter('navigation', True).value
         self.publisher = self.create_publisher(OccupancyGrid, 'terrain_map', qos)
+        self.local_publisher = self.create_publisher(OccupancyGrid, 'terrain_local', qos)
         self.pending = deque(maxlen=10)
         self.last_map = None
         if self.navigation:
@@ -142,6 +154,8 @@ class Terrain(Node):
         now = self.get_clock().now()
         if now < self.last_clock:
             self.surface = ElevationMap(668, .15, self.step, self.memory, self.slope)
+            if self.cloth is not None:
+                self.cloth.memory.fill(np.nan)
             self.last_scan = None
             self.pending.clear()
             self.last_map = None
@@ -210,8 +224,18 @@ class Terrain(Node):
         msg.info.origin.position.x = msg.info.origin.position.y = -self.surface.size * self.surface.resolution / 2
         msg.info.origin.orientation.w = 1.0
         t = tf.transform.translation
-        grid, usable = self.surface.update(transform_points(points, tf.transform),
-                                           stamp.nanoseconds * 1e-9, (t.x, t.y, t.z))
+        xyz = transform_points(points, tf.transform)
+        grid, usable = self.surface.update(xyz, stamp.nanoseconds * 1e-9, (t.x, t.y, t.z))
+        if self.cloth is not None:
+            position = base.transform.translation
+            origin = np.array([position.x, position.y, position.z])
+            grid, usable = self.cloth.update(xyz, points, origin)
+        if self.local_publisher.get_subscription_count():
+            local = grid.copy() if self.cloth is None else self.cloth.local_grid()
+            if usable:
+                self.surface.mark_footprint(local, base.transform)
+            msg.data = array('b', local.tobytes())
+            self.local_publisher.publish(msg)
         if self.elevation.get_subscription_count():
             self.elevation.publish(self.surface.cloud(msg.header, grid))
         if usable:

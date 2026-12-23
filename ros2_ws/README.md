@@ -1,6 +1,8 @@
 # Barakuda LiDAR — ROS 2 Jazzy
 
-Experimental CPU baseline. The height-step classifier and Nav2 Regulated Pure Pursuit are provisional. The original lidarsimtuned pipeline uses CSF segmentation, MBF grid maps and a customized TEB controller. Synthetic tests exercise the ROS 2 interfaces. Fidelity to the original stack is still under evaluation.
+The default `scene:=easy` runs the CPU port of the bundled cloth simulation filter (CSF). Select `medium` or `hard` to load the corresponding original profile. The ROS 2 navigation layer still uses NavFn A* and Regulated Pure Pursuit. The original customized MBF/TEB behavior and GPU parity remain unverified.
+
+Build in the complete checkout. CMake installs the existing scene YAML files directly from nav_stack. Build dependencies include pybind11-dev and python3-dev. The CPU path uses python3-numpy, python3-scipy and python3-yaml.
 
 Run from ros2_ws on Ubuntu 24.04 with Jazzy Desktop, ros-dev-tools, navigation2 and nav2_bringup installed.
 
@@ -17,6 +19,7 @@ The runner launches the stack and fixture, then shuts down both. Choose a free l
 
 | Option | Check |
 | --- | --- |
+| `--scene easy`, `medium`, `hard`, `baseline` | Select the mapping pipeline independently of the synthetic test |
 | Default | Navigate 2 m on flat ground |
 | `--obstacle` | Request a path around a wall without driving |
 | `--detour` | Drive around the wall to (6, 0), checking the rectangular footprint at each sample |
@@ -47,7 +50,19 @@ With navigation disabled, the mapper publishes no velocity commands. RViz displa
 
 ## CPU mapping
 
-Tune the terrain section of src/offroad_lidar/config/nav2.yaml. The fixed 100.2 m square has 0.15 m cells. Lowest returns are fused with range-dependent noise. A vertical spread or abrupt height change of 0.22 m, or a slope of 35° along either grid axis, blocks a cell. Obstacles persist until observed clear after a one-second hold or until the eight-second observation history expires. Unknown space under the current footprint is seeded free only in the navigation grid. The controller receives a zero command after one second without usable scans in either simulated or monotonic time. The coefficients require calibration against sensor data.
+### Reference path and remaining differences
+
+The reference is commit `69640cf` in this repository. Follow [navigation.launch.xml](../nav_stack/src/Barakuda/barakuda_bringup/launch/modules/navigation.launch.xml) and [lidarsimtuned](../nav_stack/src/Barakuda/barakuda_bringup/config/lidarsimtuned). The checkout includes three named plugin profiles. The generic emc_plugin_config.yaml referenced by emc_setup.yaml is absent.
+
+- [cloth.cpp](src/offroad_lidar/cloth.cpp) translates the inversion, springs, contact, and iteration rules of [csf_gpu.py](../nav_stack/src/Barakuda/elevation_mapping_cupy/elevation_mapping_cupy/script/elevation_mapping_cupy/fusion/csf_gpu.py). Hard-scene smoothing uses deterministic snapshots. CUDA writes in place. Floating point and write ordering can change results.
+- [csf.py](src/offroad_lidar/csf.py) projects the cloth and highest returns onto the fixed odom grid. It uses the original 10 m half-width for the base layer and the scene-specific cloth crop. It retains boundary costs in odom. The original rolling GridMap, plugin scheduling and atomic cell collisions are approximated. The CPU implementation computes the current residual before inflation.
+- The local 30 m window consumes /terrain_local (CSF residual). The global planner consumes /terrain_map (inflated residual). The original [inflation plugin](../nav_stack/src/Barakuda/elevation_mapping_cupy/elevation_mapping_cupy/script/elevation_mapping_cupy/plugins/inflation.py) accepts threshold and kernel_size. It ignores obstacle_threshold and inflation_radius_m in the profiles. Its effective defaults are 0.31 and 5 × 5. The parity test executes this plugin with NumPy adapters for the CuPy transfers.
+- OccupancyGrid quantizes the MBF thresholds 0.15, 0.29 and 0.30. Nav2 adds its own clearance costs. As in astar_default.yaml, A* may cross unknown space in the three CSF profiles. The launch provides identity map → odom for simulation. The mapper preserves observed obstacles inside the footprint. Its separate elevation and variance estimates are diagnostics.
+- The OSDome and wall tests are synthetic inputs. Scene selection loads parameters only. A matching GPU recording is required to quantify remaining differences.
+
+### Experimental baseline
+
+Use `scene:=baseline` for the earlier height-step heuristic with unknown-space traversal disabled. Tune the terrain section of src/offroad_lidar/config/nav2.yaml. The fixed 100.2 m square has 0.15 m cells. Lowest returns are fused with range-dependent noise. A vertical spread or abrupt height change of 0.22 m, or a slope of 35° along either grid axis, blocks a cell. Obstacles persist until observed clear after a one-second hold or until the eight-second observation history expires. Unknown space under the current footprint is seeded free only in the navigation grid. The controller receives a zero command after one second without usable scans in either simulated or monotonic time. The coefficients require calibration against sensor data.
 
 ## Isaac Sim 5.1 integration pending GPU validation
 

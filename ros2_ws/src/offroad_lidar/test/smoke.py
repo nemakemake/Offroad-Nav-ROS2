@@ -36,7 +36,7 @@ def main():
     node.create_subscription(Twist, '/cmd_vel', commands.append, 10)
     ground = np.arange(-5., 9., .10)
     x, y = np.meshgrid(ground, ground)
-    points = np.column_stack((x.ravel(), y.ravel(), np.zeros(x.size)))
+    points = np.column_stack((x.ravel(), y.ravel(), np.full(x.size, -.48874)))
     sensor = TransformStamped()
     sensor.child_frame_id = 'os_sensor'
     sensor.transform.translation.z = 1.
@@ -50,7 +50,7 @@ def main():
     clearance = math.inf
     wall_x = 3. if detour else 2.
     if obstacle or detour:
-        wall = np.array([[wall_x, y, .5] for y in np.arange(-.65, .66, .05)])
+        wall = np.array([[wall_x, y, .5 - .48874] for y in np.arange(-.65, .66, .05)])
         points = np.vstack((points, wall))
     waypoint_gap = math.inf
     if route:

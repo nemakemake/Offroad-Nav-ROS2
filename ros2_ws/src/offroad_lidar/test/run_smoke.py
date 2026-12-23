@@ -16,6 +16,7 @@ def main():
     modes.add_argument('--route', action='store_true')
     parser.add_argument('--freeze', action='store_true')
     parser.add_argument('--rviz', action='store_true')
+    parser.add_argument('--scene', choices=['baseline', 'easy', 'medium', 'hard'], default='easy')
     parser.add_argument('--record', type=Path)
     parser.add_argument('--domain', required=True, type=int)
     args = parser.parse_args()
@@ -29,7 +30,7 @@ def main():
                 'ros2', 'bag', 'record', '-o', str(args.record), '--topics',
                 '/clock', '/tf', '/tf_static', '/ouster/points', '/imu/odometry']))
         processes.append(subprocess.Popen([
-            'ros2', 'launch', 'offroad_lidar', 'lidar.launch.py',
+            'ros2', 'launch', 'offroad_lidar', 'lidar.launch.py', f'scene:={args.scene}',
             f'rviz:={str(args.rviz).lower()}']))
         flags = [f'--{key}' for key in ('obstacle', 'detour', 'route', 'dome', 'freeze') if getattr(args, key)]
         subprocess.run([sys.executable, Path(__file__).with_name('smoke.py'), *flags],
