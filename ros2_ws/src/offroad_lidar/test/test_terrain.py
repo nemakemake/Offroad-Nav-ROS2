@@ -63,3 +63,21 @@ def test_occlusion_does_not_clear_obstacles():
     assert grid[4, 4] == 100
     grid, _ = surface.update(np.array([[0, 0, 0]]), 3., sensor)
     assert grid[4, 4] == 0
+
+
+def test_lidarsimtuned_velocity_limits():
+    from pathlib import Path
+    from geometry_msgs.msg import Twist
+    from terrain import VelocityLimits
+
+    repo = Path(__file__).resolve().parents[4]
+    limits = VelocityLimits(repo / 'nav_stack/src/Barakuda/barakuda_bringup/config/lidarsimtuned/teb_default.yaml')
+    cmd = Twist()
+    cmd.linear.x, cmd.linear.y, cmd.angular.z = 5., .2, -2.
+    bounded = limits.apply(cmd)
+    assert (bounded.linear.x, bounded.linear.y, bounded.angular.z) == (2.78, 0., -1.)
+    cmd.linear.x, cmd.angular.z = -1., .3
+    bounded = limits.apply(cmd)
+    assert (bounded.linear.x, bounded.angular.z) == (-.5, .3)
+    cmd.linear.x = float('nan')
+    assert limits.apply(cmd) == Twist()

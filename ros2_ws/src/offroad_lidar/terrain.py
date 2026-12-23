@@ -5,6 +5,7 @@ from ament_index_python.packages import get_package_share_directory
 from collections import deque
 
 import numpy as np
+import yaml
 import rclpy
 from geometry_msgs.msg import Twist
 from nav_msgs.msg import OccupancyGrid
@@ -111,6 +112,29 @@ class ElevationMap:
         return point_cloud2.create_cloud(header, fields, samples.astype(np.float32))
 
 
+class VelocityLimits:
+    """Single-layer, non-holonomic lidarsimtuned variant of saturateVelocity."""
+
+    def __init__(self, path):
+        params = yaml.safe_load(path.read_text())['TebLocalPlannerROS']
+        if (len(params['layers_max_vel']) != 1 or params['max_vel_y'] != 0
+                or params.get('use_proportional_saturation', False)
+                or params['cmd_angle_instead_rotvel']):
+            raise ValueError('Expected the single-layer Barakuda differential-drive profile')
+        forward = min(params['layers_max_vel'][0], params['max_vel_x'])
+        translation = params.get('max_vel_trans') or forward
+        self.forward = min(forward, translation)
+        self.reverse = min(params['max_vel_x_backwards'], translation)
+        self.angular = params['max_vel_theta']
+
+    def apply(self, command):
+        result = Twist()
+        if np.isfinite(command.linear.x) and np.isfinite(command.angular.z):
+            result.linear.x = max(-self.reverse, min(command.linear.x, self.forward))
+            result.angular.z = max(-self.angular, min(command.angular.z, self.angular))
+        return result
+
+
 class Terrain(Node):
     def __init__(self):
         super().__init__('terrain')
@@ -123,12 +147,12 @@ class Terrain(Node):
             raise ValueError('Invalid map memory or slope')
         self.surface = ElevationMap(668, .15, self.step, self.memory, self.slope)
         scene = self.declare_parameter('scene', 'baseline').value
+        config = Path(get_package_share_directory('offroad_lidar')) / 'config'
         self.cloth = None
         if scene != 'baseline':
             from csf import ClothMap
             if scene not in ('easy', 'medium', 'hard'):
                 raise ValueError(f'Unsupported scene: {scene}')
-            config = Path(get_package_share_directory('offroad_lidar')) / 'config'
             self.cloth = ClothMap(config / f'emc_plugin_config_{scene}.yaml',
                                   self.surface.size, self.surface.resolution)
         self.elevation = self.create_publisher(PointCloud2, 'elevation', 1)
@@ -144,6 +168,7 @@ class Terrain(Node):
         self.pending = deque(maxlen=10)
         self.last_map = None
         if self.navigation:
+            self.limits = VelocityLimits(config / 'teb_default.yaml')
             self.velocity = self.create_publisher(Twist, 'cmd_vel', 1)
             self.create_subscription(Twist, 'nav_cmd_vel', self.forward, 1)
         self.create_timer(0.1, self.check_map, clock=self.steady)
@@ -171,7 +196,7 @@ class Terrain(Node):
 
     def forward(self, cmd):
         self.check_map()
-        self.velocity.publish(cmd if self.last_map is not None else Twist())
+        self.velocity.publish(self.limits.apply(cmd) if self.last_map is not None else Twist())
 
     def receive(self, cloud):
         self.pending.append(cloud)
