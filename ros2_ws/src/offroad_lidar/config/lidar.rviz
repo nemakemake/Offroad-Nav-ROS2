@@ -1,0 +1,68 @@
+Panels:
+  - Class: nav2_rviz_plugins/Navigation 2
+    Name: Navigation 2
+  - Class: rviz_common/Displays
+    Name: Displays
+Visualization Manager:
+  Global Options:
+    Fixed Frame: odom
+    Background Color: 35; 39; 46
+  Displays:
+    - Class: rviz_default_plugins/Map
+      Name: Occupancy grid
+      Enabled: false
+      Topic:
+        Value: /terrain_map
+        Durability Policy: Transient Local
+      Alpha: 0.8
+    - Class: rviz_default_plugins/PointCloud2
+      Name: Traversability
+      Enabled: true
+      Topic:
+        Value: /elevation
+        Reliability Policy: Best Effort
+      Style: Flat Squares
+      Size (m): 0.145
+      Color Transformer: Intensity
+      Channel Name: cost
+      Autocompute Intensity Bounds: false
+      Min Intensity: 0
+      Max Intensity: 100
+      Use rainbow: false
+      Min Color: 40; 140; 120
+      Max Color: 255; 60; 30
+      Decay Time: 0
+    - Class: rviz_default_plugins/PointCloud2
+      Name: Raw lidar
+      Enabled: false
+      Topic:
+        Value: /ouster/points
+        Reliability Policy: Best Effort
+      Style: Points
+      Size (Pixels): 2
+    - Class: rviz_default_plugins/Path
+      Name: Nav2 plan
+      Enabled: true
+      Topic:
+        Value: /plan
+      Color: 40; 255; 100
+    - Class: rviz_default_plugins/Polygon
+      Name: Barakuda
+      Enabled: true
+      Topic:
+        Value: /local_costmap/published_footprint
+      Color: 255; 85; 40
+    - Class: rviz_default_plugins/TF
+      Name: Frames
+      Enabled: true
+  Tools:
+    - Class: rviz_default_plugins/Interact
+    - Class: rviz_default_plugins/MoveCamera
+    - Class: nav2_rviz_plugins/GoalTool
+  Views:
+    Current:
+      Class: rviz_default_plugins/Orbit
+      Distance: 20
+      Pitch: 1.15
+      Yaw: 3.14
+      Target Frame: base_link

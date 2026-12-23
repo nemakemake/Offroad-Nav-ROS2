@@ -1,3 +1,5 @@
+> **ROS 2 Jazzy / Isaac Sim 5.1** — [LiDAR workspace and test instructions](ros2_ws/README.md). The instructions below describe the legacy ROS 1 stack.
+
 <div align="center">
 
 # An Open-Source LiDAR and Monocular Off-Road Autonomous Navigation Stack

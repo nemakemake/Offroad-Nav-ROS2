@@ -1,0 +1,235 @@
+#!/usr/bin/env python3
+from array import array
+from collections import deque
+
+import numpy as np
+import rclpy
+from geometry_msgs.msg import Twist
+from nav_msgs.msg import OccupancyGrid
+from rclpy.clock import Clock, ClockType
+from rclpy.duration import Duration
+from rclpy.node import Node
+from rclpy.qos import DurabilityPolicy, QoSProfile, qos_profile_sensor_data
+from rclpy.time import Time
+from sensor_msgs.msg import PointCloud2, PointField
+from sensor_msgs_py import point_cloud2
+from tf2_ros import Buffer, TransformException, TransformListener
+
+
+def transform_points(points, transform):
+    q = transform.rotation
+    xyz = np.array([q.x, q.y, q.z])
+    twice_cross = 2 * np.cross(xyz, points)
+    t = transform.translation
+    return points + q.w * twice_cross + np.cross(xyz, twice_cross) + [t.x, t.y, t.z]
+
+
+class ElevationMap:
+    """Fuse the lowest return per cell, retaining vertical obstacles separately."""
+
+    def __init__(self, size, resolution, step, memory=8., slope=35.):
+        self.size = size
+        self.resolution = resolution
+        self.step = step
+        self.memory = memory
+        self.max_rise = min(step, resolution * np.tan(np.deg2rad(slope)))
+        shape = (size, size)
+        self.height = np.zeros(shape, dtype=np.float32)
+        self.variance = np.zeros(shape, dtype=np.float32)
+        self.seen = np.full(shape, -np.inf)
+        self.blocked = np.zeros(shape, dtype=bool)
+        self.last_obstacle = np.full(shape, -np.inf)
+
+    def update(self, points, stamp, sensor):
+        points = points[np.isfinite(points).all(axis=1)]
+        cells = np.floor(points[:, :2] / self.resolution + self.size / 2)
+        valid = ((cells >= 0) & (cells < self.size)).all(axis=1)
+        x, y = cells[valid].astype(int).T
+        z = points[valid, 2]
+        low = np.full_like(self.height, np.inf)
+        high = np.full_like(self.height, -np.inf)
+        np.minimum.at(low, (y, x), z)
+        np.maximum.at(high, (y, x), z)
+        rows, cols = np.nonzero(np.isfinite(low))
+        idx = (rows, cols)
+        measurement = low[idx]
+        age = stamp - self.seen[idx]
+        residual = measurement - self.height[idx]
+        # Range-dependent measurement variance and process noise in m².
+        dx = (cols + .5 - self.size / 2) * self.resolution - sensor[0]
+        dy = (rows + .5 - self.size / 2) * self.resolution - sensor[1]
+        noise = .0004 + .000025 * (dx**2 + dy**2 + (measurement - sensor[2])**2)
+        prior = self.variance[idx] + .0005 * np.clip(age, 0, self.memory)
+        fresh = (age >= 0) & (age <= self.memory)
+        jump = fresh & (np.abs(residual) >= self.step)
+        gain = np.where(fresh & ~jump, prior / (prior + noise), 1.)
+        self.height[idx] += gain * residual
+        self.variance[idx] = gain * noise
+        self.seen[idx] = stamp
+        obstacle = (high[idx] - measurement >= self.step) | jump
+        # Only a new observation can clear a hazard. Occlusion cannot clear it.
+        self.last_obstacle[rows[obstacle], cols[obstacle]] = stamp
+        self.blocked[idx] = (stamp - self.last_obstacle[idx]) < min(1., self.memory)
+        known = self.seen >= stamp - self.memory
+        grid = np.where(known, 0, -1).astype(np.int8)
+        grid[known & self.blocked] = 100
+        for axis in (0, 1):
+            surface = self.height.swapaxes(0, axis)
+            mask = known.swapaxes(0, axis)
+            out = grid.swapaxes(0, axis)
+            edge = mask[1:] & mask[:-1] & (np.abs(np.diff(surface, axis=0)) >= self.max_rise)
+            out[1:][edge] = 100
+            out[:-1][edge] = 100
+        return grid, bool((grid[idx] == 0).any())
+
+    def mark_footprint(self, grid, pose):
+        """Seed unknown cells under the robot without erasing measured obstacles."""
+        q = pose.rotation
+        yaw = np.arctan2(2 * (q.w*q.z + q.x*q.y), 1 - 2 * (q.y*q.y + q.z*q.z))
+        c, s = np.cos(yaw), np.sin(yaw)
+        centers = (np.arange(self.size) + .5 - self.size / 2) * self.resolution
+        dx = centers - pose.translation.x
+        dy = centers - pose.translation.y
+        cols = np.flatnonzero(np.abs(dx) <= 1.13)
+        rows = np.flatnonzero(np.abs(dy) <= 1.13)
+        x, y = np.meshgrid(dx[cols], dy[rows])
+        inside = (np.abs(c*x + s*y) <= .95) & (np.abs(c*y - s*x) <= .60)
+        i, j = np.nonzero(inside)
+        idx = (rows[i], cols[j])
+        grid[idx] = np.maximum(grid[idx], 0)
+
+    def cloud(self, header, grid):
+        rows, cols = np.nonzero(grid >= 0)
+        samples = np.column_stack(((cols + .5 - self.size / 2) * self.resolution,
+                                (rows + .5 - self.size / 2) * self.resolution,
+                                self.height[rows, cols], self.variance[rows, cols],
+                                grid[rows, cols]))
+        fields = [PointField(name=name, offset=4*i, datatype=PointField.FLOAT32, count=1)
+                  for i, name in enumerate(('x', 'y', 'z', 'variance', 'cost'))]
+        return point_cloud2.create_cloud(header, fields, samples.astype(np.float32))
+
+
+class Terrain(Node):
+    def __init__(self):
+        super().__init__('terrain')
+        self.step = self.declare_parameter('step_height', 0.22).value
+        if not np.isfinite(self.step) or self.step <= 0:
+            raise ValueError('step_height must be positive')
+        self.memory = self.declare_parameter('memory_seconds', 8.).value
+        self.slope = self.declare_parameter('max_slope_deg', 35.).value
+        if not np.isfinite(self.memory) or self.memory <= 0 or not 0 < self.slope < 90:
+            raise ValueError('Invalid map memory or slope')
+        self.surface = ElevationMap(668, .15, self.step, self.memory, self.slope)
+        self.elevation = self.create_publisher(PointCloud2, 'elevation', 1)
+        self.steady = Clock(clock_type=ClockType.STEADY_TIME)
+        self.last_clock = self.get_clock().now()
+        self.last_scan = None
+        self.buffer = Buffer(node=self)
+        self.listener = TransformListener(self.buffer, self)
+        qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
+        self.navigation = self.declare_parameter('navigation', True).value
+        self.publisher = self.create_publisher(OccupancyGrid, 'terrain_map', qos)
+        self.pending = deque(maxlen=10)
+        self.last_map = None
+        if self.navigation:
+            self.velocity = self.create_publisher(Twist, 'cmd_vel', 1)
+            self.create_subscription(Twist, 'nav_cmd_vel', self.forward, 1)
+        self.create_timer(0.1, self.check_map, clock=self.steady)
+        self.create_subscription(PointCloud2, 'ouster/points', self.receive, qos_profile_sensor_data)
+        self.create_timer(0.03, self.process)
+
+    def check_map(self):
+        now = self.get_clock().now()
+        if now < self.last_clock:
+            self.surface = ElevationMap(668, .15, self.step, self.memory, self.slope)
+            self.last_scan = None
+            self.pending.clear()
+            self.last_map = None
+            if self.navigation:
+                self.velocity.publish(Twist())
+        self.last_clock = now
+        if self.navigation and self.last_map is not None:
+            age = (self.get_clock().now() - self.last_map).nanoseconds
+            elapsed = (self.steady.now() - self.last_update).nanoseconds
+            if age < 0 or max(age, elapsed) > 1_000_000_000:
+                self.last_map = None
+                self.velocity.publish(Twist())
+
+    def forward(self, cmd):
+        self.check_map()
+        self.velocity.publish(cmd if self.last_map is not None else Twist())
+
+    def receive(self, cloud):
+        self.pending.append(cloud)
+
+    def next_scan(self):
+        # Wait for the matching TF without losing every scan to a delayed TF stream.
+        now = self.get_clock().now()
+        while self.pending:
+            cloud = self.pending[0]
+            stamp = Time.from_msg(cloud.header.stamp)
+            age = now - stamp
+            if (self.last_scan is not None and stamp <= self.last_scan) or age > Duration(seconds=1):
+                self.pending.popleft()
+                continue
+            if stamp > now:
+                if stamp - now > Duration(seconds=1):
+                    self.pending.popleft()
+                    continue
+                return None
+            try:
+                tf = self.buffer.lookup_transform('odom', cloud.header.frame_id, stamp)
+                base = self.buffer.lookup_transform('odom', 'base_link', stamp)
+            except TransformException as exc:
+                self.get_logger().warning(str(exc), throttle_duration_sec=5)
+                if age > Duration(seconds=.25):
+                    self.pending.popleft()
+                    continue
+                return None
+            return self.pending.popleft(), stamp, tf, base
+        return None
+
+    def process(self):
+        self.check_map()
+        scan = self.next_scan()
+        if scan is None:
+            return
+        cloud, stamp, tf, base = scan
+        try:
+            raw = point_cloud2.read_points(cloud, field_names=['x', 'y', 'z'])
+        except (AssertionError, ValueError, TypeError, KeyError, IndexError) as exc:
+            self.get_logger().warning(f'Invalid point cloud: {exc}', throttle_duration_sec=5)
+            return
+        self.last_scan = stamp
+        points = np.column_stack([raw[name] for name in ('x', 'y', 'z')])
+        msg = OccupancyGrid()
+        msg.header.frame_id = 'odom'
+        msg.header.stamp = cloud.header.stamp
+        msg.info.width = msg.info.height = self.surface.size
+        msg.info.resolution = self.surface.resolution
+        msg.info.origin.position.x = msg.info.origin.position.y = -self.surface.size * self.surface.resolution / 2
+        msg.info.origin.orientation.w = 1.0
+        t = tf.transform.translation
+        grid, usable = self.surface.update(transform_points(points, tf.transform),
+                                           stamp.nanoseconds * 1e-9, (t.x, t.y, t.z))
+        if self.elevation.get_subscription_count():
+            self.elevation.publish(self.surface.cloud(msg.header, grid))
+        if usable:
+            self.surface.mark_footprint(grid, base.transform)
+        msg.data = array('b', grid.tobytes())
+        self.publisher.publish(msg)
+        if usable:
+            self.last_update = self.steady.now()
+            self.last_map = stamp
+
+
+if __name__ == '__main__':
+    rclpy.init()
+    node = Terrain()
+    try:
+        rclpy.spin(node)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        node.destroy_node()
+        rclpy.try_shutdown()

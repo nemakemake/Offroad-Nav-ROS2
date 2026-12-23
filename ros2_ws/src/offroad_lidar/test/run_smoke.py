@@ -1,0 +1,52 @@
+"""Run an isolated launch, optionally recording inputs for offline replay."""
+import argparse
+import os
+from pathlib import Path
+import signal
+import subprocess
+import sys
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument('--obstacle', action='store_true')
+    modes.add_argument('--detour', action='store_true')
+    modes.add_argument('--dome', action='store_true')
+    modes.add_argument('--route', action='store_true')
+    parser.add_argument('--freeze', action='store_true')
+    parser.add_argument('--rviz', action='store_true')
+    parser.add_argument('--record', type=Path)
+    parser.add_argument('--domain', required=True, type=int)
+    args = parser.parse_args()
+    os.environ.update(ROS_DOMAIN_ID=str(args.domain), ROS_AUTOMATIC_DISCOVERY_RANGE='LOCALHOST')
+    processes = []
+    try:
+        if args.record:
+            if args.record.exists():
+                parser.error('Recording destination already exists')
+            processes.append(subprocess.Popen([
+                'ros2', 'bag', 'record', '-o', str(args.record), '--topics',
+                '/clock', '/tf', '/tf_static', '/ouster/points', '/imu/odometry']))
+        processes.append(subprocess.Popen([
+            'ros2', 'launch', 'offroad_lidar', 'lidar.launch.py',
+            f'rviz:={str(args.rviz).lower()}']))
+        flags = [f'--{key}' for key in ('obstacle', 'detour', 'route', 'dome', 'freeze') if getattr(args, key)]
+        subprocess.run([sys.executable, Path(__file__).with_name('smoke.py'), *flags],
+                       check=True, timeout=60)
+        if any(proc.poll() is not None for proc in processes):
+            raise RuntimeError('Launch or recorder exited prematurely')
+    finally:
+        for proc in processes:
+            if proc.poll() is None:
+                proc.send_signal(signal.SIGINT)
+        for proc in processes:
+            try:
+                proc.wait(timeout=12)
+            except subprocess.TimeoutExpired:
+                proc.terminate()
+                proc.wait(timeout=5)
+
+
+if __name__ == '__main__':
+    main()
