@@ -16,7 +16,7 @@ set(original "${CMAKE_CURRENT_SOURCE_DIR}/../../../nav_stack/src/Barakuda")
 set(teb "${original}/teb_local_planner")
 set(port "${CMAKE_CURRENT_BINARY_DIR}/port")
 file(GLOB_RECURSE inputs CONFIGURE_DEPENDS "${teb}/include/*.h" "${teb}/include/*.hpp" "${teb}/src/*.cpp")
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${inputs} port.py)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${teb}/cfg/TebLocalPlannerReconfigure.cfg" ${inputs} port.py)
 execute_process(COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/port.py ${teb} ${port}
                 RESULT_VARIABLE result)
 if(result)

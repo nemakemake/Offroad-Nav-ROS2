@@ -62,6 +62,8 @@ struct Controller::Impl {
       throw std::runtime_error("Expected lidarsimtuned single-layer differential drive");
     }
     cfg.robot.max_vel_x = cfg.layers_max_vel.front();
+    // Reproduce the initial ROS 1 dynamic_reconfigure callback order.
+    #include "initial_callback.inc"
     if (cfg.robot.max_vel_trans == 0) cfg.robot.max_vel_trans = cfg.robot.max_vel_x;
     Point2dContainer polygon;
     for (const auto& pair : params["footprint_model"]["vertices"]) {

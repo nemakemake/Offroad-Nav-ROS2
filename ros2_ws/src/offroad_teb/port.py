@@ -1,5 +1,6 @@
 """Adapt only the ROS bindings of the bundled TEB sources at configure time."""
 from pathlib import Path
+import ast
 import re
 import sys
 
@@ -46,4 +47,19 @@ for path in files:
 config = (source / 'src/teb_config.cpp').read_text()
 with (build / 'parameters.inc').open('w') as stream:
     for key, field in re.findall(r'nh.param\("([\w]+)", ([\w.]+),', config):
+        stream.write(f'load_param(params, "{key}", cfg.{field});\n')
+
+# initialize() registers the callback after constructing the per-layer planner.
+# Read literal definitions without executing ROS 1's parameter generator.
+schema = ast.parse((source / 'cfg/TebLocalPlannerReconfigure.cfg').read_text())
+defaults = {}
+for call in ast.walk(schema):
+    if isinstance(call, ast.Call) and getattr(call.func, 'attr', '') == 'add':
+        key = ast.literal_eval(call.args[0])
+        defaults[key] = ast.literal_eval(call.args[4])
+callback = config.split('void TebConfig::reconfigure(')[1].split('void TebConfig::')[0]
+with (build / 'initial_callback.inc').open('w') as stream:
+    for field, key in re.findall(r'^  (\w+\.\w+) = cfg\.(\w+);', callback, re.M):
+        value = str(defaults[key]).lower()
+        stream.write(f'cfg.{field} = {value};\n')
         stream.write(f'load_param(params, "{key}", cfg.{field});\n')

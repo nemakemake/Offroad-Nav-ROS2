@@ -16,6 +16,7 @@ def main():
     modes.add_argument('--cancel', action='store_true')
     modes.add_argument('--route', action='store_true')
     parser.add_argument('--freeze', action='store_true')
+    parser.add_argument('--rate', type=float, default=1., choices=(.25, .5, 1.))
     parser.add_argument('--trace', action='store_true')
     parser.add_argument('--rviz', action='store_true')
     parser.add_argument('--scene', choices=['baseline', 'easy', 'medium', 'hard'], default='easy')
@@ -38,10 +39,11 @@ def main():
             'ros2', 'launch', 'offroad_lidar', 'lidar.launch.py', f'scene:={args.scene}', f'backend:={args.backend}',
             f'rviz:={str(args.rviz).lower()}']))
         flags = [f'--{key}' for key in ('obstacle', 'cancel', 'detour', 'route', 'dome', 'freeze', 'trace') if getattr(args, key)]
+        flags.extend(['--rate', str(args.rate)])
         if args.backend == 'mbf':
             flags.append('--mbf')
         subprocess.run([sys.executable, Path(__file__).with_name('smoke.py'), *flags],
-                       check=True, timeout=60)
+                       check=True, timeout=15 + 45 / args.rate)
         if any(proc.poll() is not None for proc in processes):
             raise RuntimeError('Launch or recorder exited prematurely')
     finally:

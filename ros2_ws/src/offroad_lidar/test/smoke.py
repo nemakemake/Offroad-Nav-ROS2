@@ -50,8 +50,17 @@ def main():
         client = ActionClient(node, ComputePathToPose, 'compute_path_to_pose')
     else:
         client = ActionClient(node, NavigateToPose, 'navigate_to_pose')
+    rate = float(sys.argv[sys.argv.index('--rate') + 1]) if '--rate' in sys.argv else 1.
     commands = []
-    node.create_subscription(Twist, '/cmd_vel', commands.append, 10)
+    pending = []
+    active = Twist()
+    received = None
+
+    def on_command(cmd):
+        commands.append(cmd)
+        pending.append((time.monotonic(), cmd))
+
+    node.create_subscription(Twist, '/cmd_vel', on_command, 10)
     ground = np.arange(-5., 9., .10)
     x, y = np.meshgrid(ground, ground)
     points = np.column_stack((x.ravel(), y.ravel(), np.full(x.size, -.48874)))
@@ -108,18 +117,26 @@ def main():
     request = result = None
     frozen_once = False
     start = previous = time.monotonic()
-    while time.monotonic() - start < 45:
+    while (time.monotonic() - start) * rate < 45:
         now = time.monotonic()
-        if commands:
-            dt = now - previous
-            turn = commands[-1].angular.z * dt
-            travel = commands[-1].linear.x * dt
+        # Integrate each command only after its arrival in the simulated plant.
+        for boundary, new_command in pending + [(now, None)]:
+            dt = (boundary - previous) * rate
+            turn = active.angular.z * dt
+            travel = active.linear.x * dt
             position += travel * math.cos(yaw + turn / 2)
             lateral += travel * math.sin(yaw + turn / 2)
             distance += abs(travel)
-            if detour and '--trace' in sys.argv:
-                print('pose/cmd', position, lateral, yaw, commands[-1].linear.x, commands[-1].angular.z)
             yaw += turn
+            previous = boundary
+            if new_command is not None:
+                active = new_command
+                received = boundary
+        pending.clear()
+        if detour and '--trace' in sys.argv and received is not None:
+            print('pose/cmd', position, lateral, yaw, active.linear.x, active.angular.z,
+                  'age_s', now - received, 'poses', trajectories[-1] if trajectories else 0,
+                  flush=True)
         c, s = math.cos(yaw), math.sin(yaw)
         rotation = np.array([[c, -s, 0], [s, c, 0], [0, 0, 1]])
         if detour:
@@ -143,10 +160,14 @@ def main():
                 rclpy.spin_once(node, timeout_sec=.03)
             assert len(commands) > count and commands[-1] == Twist()
             print('active motion stopped with clock frozen')
-            start += time.monotonic() - now
-            now = time.monotonic()
+            resumed = time.monotonic()
+            start += resumed - now
+            now = resumed
+            pending.clear()
+            active = commands[-1]
+            received = None
         previous = now
-        stamp = rclpy.time.Time(seconds=now - start + 1.).to_msg()
+        stamp = rclpy.time.Time(seconds=(now - start) * rate + 1.).to_msg()
         clock.publish(Clock(clock=stamp))
         base = TransformStamped()
         base.header.stamp = stamp
@@ -236,11 +257,11 @@ def main():
                     assert min(crossing) > 1.2
             else:
                 print('lateral', lateral, 'length', distance, 'clearance', clearance,
-                      'elapsed', now - start - 6)
+                      'simulated elapsed', (now - start - 6) * rate)
                 assert math.hypot(position - target.pose.position.x, lateral) < (1.0 if mbf else .3)
             # Freeze simulated time as well as input. A steady timer must still stop.
             if '--freeze' not in sys.argv:
-                clock.publish(Clock(clock=rclpy.time.Time(seconds=now - start + 3.).to_msg()))
+                clock.publish(Clock(clock=rclpy.time.Time(seconds=(now - start) * rate + 3.).to_msg()))
             commands.clear()
             deadline = time.monotonic() + 2.
             while time.monotonic() < deadline:
@@ -248,7 +269,7 @@ def main():
             assert commands and commands[-1] == Twist()
             print('stop on missing scans passed')
             return
-        while time.monotonic() - now < .09:
+        while (time.monotonic() - now) * rate < .09:
             rclpy.spin_once(node, timeout_sec=.01)
     raise RuntimeError(f'Navigation timeout, x={position}, commands={len(commands)}')
 
