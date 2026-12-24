@@ -25,6 +25,7 @@ def generate_launch_description():
             "'", navigation, "'.lower() in ('true', '1') and '", backend, "' == '", name, "'"]))
     terrain_options = {
         'backend': backend,
+        'mbf_inflation': LaunchConfiguration('mbf_inflation'),
         'scene': scene,
         'navigation': ParameterValue(navigation, value_type=bool),
     }
@@ -37,6 +38,7 @@ def generate_launch_description():
         DeclareLaunchArgument('scene', default_value='easy',
                               choices=['baseline', 'easy', 'medium', 'hard']),
         DeclareLaunchArgument('backend', default_value='nav2', choices=['mbf', 'nav2']),
+        DeclareLaunchArgument('mbf_inflation', default_value='costmap', choices=['costmap', 'legacy']),
         DeclareLaunchArgument('navigation', default_value='true'),
         DeclareLaunchArgument('rviz', default_value='false'),
         SetParameter(name='use_sim_time', value=ParameterValue(

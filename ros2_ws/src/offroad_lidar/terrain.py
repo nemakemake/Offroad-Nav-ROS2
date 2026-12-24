@@ -149,6 +149,8 @@ class Terrain(Node):
         self.surface = ElevationMap(668, .15, self.step, self.memory, self.slope)
         scene = self.declare_parameter('scene', 'baseline').value
         config = Path(get_package_share_directory('offroad_lidar')) / 'config'
+        backend = self.declare_parameter('backend', 'nav2').value
+        inflation = self.declare_parameter('mbf_inflation', 'costmap').value
         self.cloth = None
         if scene != 'baseline':
             from csf import ClothMap
@@ -156,6 +158,8 @@ class Terrain(Node):
                 raise ValueError(f'Unsupported scene: {scene}')
             self.cloth = ClothMap(config / f'emc_plugin_config_{scene}.yaml',
                                   self.surface.size, self.surface.resolution)
+            if backend == 'mbf' and inflation == 'costmap':
+                self.cloth.use_global_radius(config / 'costmap_global.yaml')
         self.elevation = self.create_publisher(PointCloud2, 'elevation', 1)
         self.steady = Clock(clock_type=ClockType.STEADY_TIME)
         self.last_clock = self.get_clock().now()
@@ -172,7 +176,7 @@ class Terrain(Node):
         if self.navigation:
             self.limits = VelocityLimits(config / 'teb_default.yaml')
             self.velocity = self.create_publisher(Twist, 'cmd_vel', 1)
-            if self.declare_parameter('backend', 'nav2').value == 'mbf':
+            if backend == 'mbf':
                 self.create_subscription(TwistStamped, 'mbf_simple_server/cmd_vel',
                                          lambda msg: self.forward(msg.twist), 1)
             else:

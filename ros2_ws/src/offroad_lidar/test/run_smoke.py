@@ -17,13 +17,17 @@ def main():
     modes.add_argument('--route', action='store_true')
     parser.add_argument('--freeze', action='store_true')
     parser.add_argument('--rate', type=float, default=1., choices=(.25, .5, 1.))
+    parser.add_argument('--wall-offset', type=float, default=0.)
     parser.add_argument('--trace', action='store_true')
     parser.add_argument('--rviz', action='store_true')
     parser.add_argument('--scene', choices=['baseline', 'easy', 'medium', 'hard'], default='easy')
     parser.add_argument('--record', type=Path)
     parser.add_argument('--backend', choices=['nav2', 'mbf'], default='mbf')
+    parser.add_argument('--mbf-inflation', choices=['costmap', 'legacy'], default='costmap')
     parser.add_argument('--domain', required=True, type=int)
     args = parser.parse_args()
+    if args.wall_offset and (not args.detour or not abs(args.wall_offset) < .65):
+        parser.error('--wall-offset requires --detour and a wall crossing the direct path')
     if args.cancel and (args.backend != 'mbf' or args.freeze):
         parser.error('--cancel tests an active MBF ExePath without --freeze')
     os.environ.update(ROS_DOMAIN_ID=str(args.domain), ROS_AUTOMATIC_DISCOVERY_RANGE='LOCALHOST')
@@ -37,9 +41,10 @@ def main():
                 '/clock', '/tf', '/tf_static', '/ouster/points', '/imu/odometry']))
         processes.append(subprocess.Popen([
             'ros2', 'launch', 'offroad_lidar', 'lidar.launch.py', f'scene:={args.scene}', f'backend:={args.backend}',
-            f'rviz:={str(args.rviz).lower()}']))
+            f'mbf_inflation:={args.mbf_inflation}', f'rviz:={str(args.rviz).lower()}']))
         flags = [f'--{key}' for key in ('obstacle', 'cancel', 'detour', 'route', 'dome', 'freeze', 'trace') if getattr(args, key)]
         flags.extend(['--rate', str(args.rate)])
+        flags.extend(['--wall-offset', str(args.wall_offset)])
         if args.backend == 'mbf':
             flags.append('--mbf')
         subprocess.run([sys.executable, Path(__file__).with_name('smoke.py'), *flags],

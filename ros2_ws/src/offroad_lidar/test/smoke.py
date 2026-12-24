@@ -30,14 +30,26 @@ def main():
     cancel = '--cancel' in sys.argv
     cancellation = None
     trajectories = []
+    ready = set()
     if mbf:
+        from pathlib import Path as FilePath
+        import yaml
+        from ament_index_python.packages import get_package_share_directory
+        config = FilePath(get_package_share_directory('offroad_teb')) / 'teb_default.yaml'
+        max_intervals = yaml.safe_load(config.read_text())['TebLocalPlannerROS']['max_samples']
         from mbf_msgs.action import ExePath, GetPath, MoveBase
         from nav_msgs.msg import Path
-        if obstacle:
-            from collections import deque
-            from nav2_msgs.msg import Costmap
-            maps = deque(maxlen=1)
-            node.create_subscription(Costmap, '/mbf_global_costmap', lambda grid: maps.append(grid), 1)
+        from collections import deque
+        from nav2_msgs.msg import Costmap
+        maps = deque(maxlen=1)
+
+        def on_global(grid):
+            if obstacle:
+                maps.append(grid)
+            ready.add('global')
+
+        node.create_subscription(Costmap, '/mbf_global_costmap', on_global, 1)
+        node.create_subscription(Costmap, '/mbf_local_costmap', lambda _: ready.add('local'), 1)
         node.create_subscription(Path, '/teb_trajectory', lambda p: trajectories.append(len(p.poses)), 10)
         action = GetPath if obstacle else MoveBase
         name = 'get_path' if obstacle else 'move_base'
@@ -77,7 +89,8 @@ def main():
     clearance = math.inf
     wall_x = 3. if detour else 2.
     if obstacle or detour:
-        wall = np.array([[wall_x, y, .5 - .48874] for y in np.arange(-.65, .66, .05)])
+        offset = float(sys.argv[sys.argv.index('--wall-offset') + 1]) if '--wall-offset' in sys.argv else 0.
+        wall = np.array([[wall_x, y + offset, .5 - .48874] for y in np.arange(-.65, .66, .05)])
         points = np.vstack((points, wall))
     waypoint_gap = math.inf
     if mbf:
@@ -192,7 +205,8 @@ def main():
         sensor.header.frame_id = 'os_sensor'
         scan = points if dome else (points - [position, lateral, 1.]) @ rotation
         lidar.publish(create_cloud_xyz32(sensor.header, scan))
-        if request is None and client.server_is_ready() and now - start > 6:
+        if (request is None and client.server_is_ready() and now - start > 6
+                and (not mbf or len(ready) == 2)):
             request = client.send_goal_async(goal)
         if request and request.done() and result is None:
             handle = request.result()
@@ -231,6 +245,10 @@ def main():
                 target.pose.position.y = 0.
                 request = result = None
                 continue
+            if detour and mbf:
+                assert max(trajectories) - 1 < max_intervals, 'TEB reached max_samples'
+                if '--freeze' in sys.argv:
+                    assert frozen_once, 'The fixture never paused in motion'
             if route:
                 print('minimum distance to waypoint', waypoint_gap)
                 assert waypoint_gap < .7

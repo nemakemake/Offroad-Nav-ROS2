@@ -1,6 +1,6 @@
 # Barakuda LiDAR — ROS 2 Jazzy
 
-The default `scene:=easy` runs the CPU port of the bundled cloth simulation filter (CSF). Select `medium` or `hard` to load the corresponding original profile. Launch defaults to Nav2 with NavFn and Regulated Pure Pursuit. Use `backend:=mbf` for the experimental Barakuda TEB port in simulation. The smoke runner defaults to MBF. A synthetic wall trial recorded a collision. Keep the experimental controller disconnected from hardware.
+The default `scene:=easy` runs the CPU port of the bundled cloth simulation filter (CSF). Select `medium` or `hard` to load the corresponding original profile. Launch defaults to Nav2 with NavFn and Regulated Pure Pursuit. Use `backend:=mbf` for the experimental Barakuda TEB port in simulation. The smoke runner defaults to MBF. The legacy inflation profile reproduced a collision in the synthetic wall fixture. The MBF default now applies the configured global clearance to CSF. Keep the experimental controller disconnected from hardware.
 
 Build in the complete checkout. CMake installs the existing scene YAML files directly from nav_stack. Build dependencies include pybind11-dev and python3-dev. The CPU path uses python3-numpy, python3-scipy and python3-yaml.
 
@@ -23,6 +23,8 @@ The runner launches the stack and fixture, then shuts down both. Choose a free l
 | `--scene easy`, `medium`, `hard`, `baseline` | Select the mapping pipeline independently of the synthetic test |
 | `--backend mbf`, `--backend nav2` | Choose the action server |
 | `--cancel` | Cancel a moving MBF ExePath and verify the stop |
+| `--mbf-inflation costmap`, `legacy` | Use the configured global radius or the original CSF plugin defaults |
+| `--wall-offset 0.4`, `--wall-offset -0.4` | Shift the obstacle along y in the detour test |
 | `--trace` | Print pose, command, wall-clock command age and band size during a detour |
 | `--rate 0.25`, `0.5`, `1.0` | Simulated seconds per wall second, default 1.0 |
 | Default | Navigate 2 m on flat ground |
@@ -44,6 +46,25 @@ The Jazzy mbf_simple_nav server loads two pluginlib adapters. In the odom frame 
 - [port.py](src/offroad_teb/port.py) prepares the bundled [Barakuda optimizer](../nav_stack/src/Barakuda/teb_local_planner) in the CMake build directory. It adapts message types, g2o registration and the collision interface. The graph, edges, band and obstacle calculations are compiled from the checkout. The adapter loads the original single-layer polygon profile at initialization.
 - [mbf.cpp](src/offroad_teb/mbf.cpp) uses [Noetic global_planner sources](src/offroad_teb/vendor/README.md) with astar_default.yaml. In navigation.launch.xml this profile overrides the initial planner rate with 5 Hz. The controller target is 12 Hz. Timings can exceed the 83 ms cycle on a laptop.
 - [controller.cpp](src/offroad_teb/controller.cpp) implements the active differential-drive branch and the forced oscillation flag in the original wrapper. The ROS 1 dynamic reconfigure interface, marker feedback, alternative planners, extra obstacle inputs and full wrapper recovery behavior are outside the tested path. The ROS 2 server handles cancellation. Server timing and recovery semantics still need comparison against recorded ROS 1 runs.
+
+### Reproducing the TEB size regression
+
+The launch option `mbf_inflation:=costmap` applies to MBF in the three CSF scenes. This ROS 2 configuration change connects [costmap_global.yaml](../nav_stack/src/Barakuda/barakuda_bringup/config/lidarsimtuned/costmap_global.yaml) to the existing CSF plugin's iteration count. Select `mbf_inflation:=legacy` to reproduce the original single pass. Both modes use the same local obstacle cells, vehicle polygon, g2o edges, TEB weights and sample limit.
+
+The original global costmap activates only MoveBaseGridMapLayer. The CSF plugin defaults to one 5 × 5 pass, extending the wall by 0.30 m along each grid axis. GridPath can then place a fixed local goal too close to the wall for a vehicle with a half-width of 0.60 m. In a recorded failure, the local goal at (2.775, −1.125) m was only 0.475 m beyond the wall end in y. The obstacle penalty acts on intermediate poses. During successive graph optimizations the band length and total time grew. [autoResize](../nav_stack/src/Barakuda/teb_local_planner/src/timed_elastic_band.cpp) split long intervals until the 500-interval limit yielded 501 poses.
+
+The costmap mode derives five passes from the 1.50 m radius and 0.15 m resolution. The reference plugin uses a square kernel. Corners are more conservative than a circular buffer, and narrow corridors can close. The unit test compares arrays against the bundled plugin with the same iteration count. The ROS 1 launch did not connect these parameters automatically.
+
+Run these trials sequentially in an isolated simulation. The last trial deliberately selects the legacy settings and may fail with a collision. The fixture checks the physical footprint independently of the costmap and rejects a band reaching the interval limit.
+
+```bash
+python3 src/offroad_lidar/test/run_smoke.py --domain 52 --detour --freeze --trace
+python3 src/offroad_lidar/test/run_smoke.py --domain 54 --detour --wall-offset 0.4 --trace
+python3 src/offroad_lidar/test/run_smoke.py --domain 53 --detour --wall-offset -0.4 --trace
+python3 src/offroad_lidar/test/run_smoke.py --domain 51 --detour --scene medium --freeze --trace
+python3 src/offroad_lidar/test/run_smoke.py --domain 50 --detour --scene hard --freeze --trace
+python3 src/offroad_lidar/test/run_smoke.py --domain 71 --detour --mbf-inflation legacy --trace
+```
 
 ## Replay and visualization
 

@@ -81,3 +81,21 @@ def test_mbf_costs():
     mapper.memory[100, 100] = .5
     global_map, local = mapper.mbf_layers()
     assert global_map[100, 102] == 254 and local[100, 102] == 0
+
+
+@pytest.mark.parametrize('scene', ['easy', 'medium', 'hard'])
+def test_mbf_inflation_matches_original_plugin(scene):
+    mapper = ClothMap(CONFIG / f'emc_plugin_config_{scene}.yaml', 60, .15)
+    mapper.memory.fill(0.)
+    mapper.memory[30, 30] = .5
+    mapper.memory[30, 29] = np.nan
+    legacy, local = mapper.mbf_layers()
+    mapper.use_global_radius(CONFIG / 'costmap_global.yaml')
+    expanded, local_after = mapper.mbf_layers()
+    assert mapper.options['iterations'] == 5
+    expected = original_inflation(mapper.memory + mapper.offset, mapper.options)
+    np.testing.assert_array_equal(expanded, mbf_costs(expected))
+    np.testing.assert_array_equal(local, local_after)
+    assert legacy[30, 33] == 0
+    assert expanded[30, 40] == 254 and expanded[30, 41] == 0
+    assert expanded[30, 29] == 255 and local[30, 29] == 255

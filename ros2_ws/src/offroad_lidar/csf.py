@@ -1,4 +1,5 @@
 """CPU path for lidarsimtuned. See fusion/csf_gpu.py and plugins/csf_from_pcl.py."""
+import math
 from pathlib import Path
 
 import numpy as np
@@ -51,6 +52,18 @@ class ClothMap:
             raise ValueError('This port requires equal cloth and map resolution')
         self.size = size
         self.memory = np.full((size, size), np.nan, np.float32)
+
+    def use_global_radius(self, path):
+        """Apply costmap_global.yaml through the original square CSF dilation."""
+        config = yaml.safe_load(Path(path).read_text())
+        if config['resolution'] != self.resolution:
+            raise ValueError('Global costmap and CSF resolutions must match')
+        radius = config['inflation_radius']
+        width = self.options.get('kernel_size', 5)
+        if not math.isfinite(radius) or radius <= 0 or width < 3 or width % 2 == 0:
+            raise ValueError('Expected positive inflation radius and odd CSF kernel')
+        step = (width // 2) * self.resolution
+        self.options['iterations'] = math.ceil(radius / step)
 
     def mbf_layers(self, inflated=None):
         local = self.memory + self.offset
