@@ -1,0 +1,4 @@
+<library path="offroad_teb">
+  <class type="offroad::GlobalPlanner" base_class_type="mbf_simple_core::SimplePlanner"/>
+  <class type="offroad::TebLocalPlanner" base_class_type="mbf_simple_core::SimpleController"/>
+</library>

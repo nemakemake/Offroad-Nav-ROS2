@@ -13,13 +13,18 @@ def main():
     modes.add_argument('--obstacle', action='store_true')
     modes.add_argument('--detour', action='store_true')
     modes.add_argument('--dome', action='store_true')
+    modes.add_argument('--cancel', action='store_true')
     modes.add_argument('--route', action='store_true')
     parser.add_argument('--freeze', action='store_true')
+    parser.add_argument('--trace', action='store_true')
     parser.add_argument('--rviz', action='store_true')
     parser.add_argument('--scene', choices=['baseline', 'easy', 'medium', 'hard'], default='easy')
     parser.add_argument('--record', type=Path)
+    parser.add_argument('--backend', choices=['nav2', 'mbf'], default='mbf')
     parser.add_argument('--domain', required=True, type=int)
     args = parser.parse_args()
+    if args.cancel and (args.backend != 'mbf' or args.freeze):
+        parser.error('--cancel tests an active MBF ExePath without --freeze')
     os.environ.update(ROS_DOMAIN_ID=str(args.domain), ROS_AUTOMATIC_DISCOVERY_RANGE='LOCALHOST')
     processes = []
     try:
@@ -30,9 +35,11 @@ def main():
                 'ros2', 'bag', 'record', '-o', str(args.record), '--topics',
                 '/clock', '/tf', '/tf_static', '/ouster/points', '/imu/odometry']))
         processes.append(subprocess.Popen([
-            'ros2', 'launch', 'offroad_lidar', 'lidar.launch.py', f'scene:={args.scene}',
+            'ros2', 'launch', 'offroad_lidar', 'lidar.launch.py', f'scene:={args.scene}', f'backend:={args.backend}',
             f'rviz:={str(args.rviz).lower()}']))
-        flags = [f'--{key}' for key in ('obstacle', 'detour', 'route', 'dome', 'freeze') if getattr(args, key)]
+        flags = [f'--{key}' for key in ('obstacle', 'cancel', 'detour', 'route', 'dome', 'freeze', 'trace') if getattr(args, key)]
+        if args.backend == 'mbf':
+            flags.append('--mbf')
         subprocess.run([sys.executable, Path(__file__).with_name('smoke.py'), *flags],
                        check=True, timeout=60)
         if any(proc.poll() is not None for proc in processes):

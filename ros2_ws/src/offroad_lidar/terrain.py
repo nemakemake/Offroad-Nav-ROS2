@@ -7,8 +7,9 @@ from collections import deque
 import numpy as np
 import yaml
 import rclpy
-from geometry_msgs.msg import Twist
+from geometry_msgs.msg import Twist, TwistStamped
 from nav_msgs.msg import OccupancyGrid
+from nav2_msgs.msg import Costmap
 from rclpy.clock import Clock, ClockType
 from rclpy.duration import Duration
 from rclpy.node import Node
@@ -164,13 +165,18 @@ class Terrain(Node):
         qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         self.navigation = self.declare_parameter('navigation', True).value
         self.publisher = self.create_publisher(OccupancyGrid, 'terrain_map', qos)
-        self.local_publisher = self.create_publisher(OccupancyGrid, 'terrain_local', qos)
+        self.costmaps = [self.create_publisher(Costmap, f'mbf_{layer}_costmap', qos)
+                         for layer in ('global', 'local')]
         self.pending = deque(maxlen=10)
         self.last_map = None
         if self.navigation:
             self.limits = VelocityLimits(config / 'teb_default.yaml')
             self.velocity = self.create_publisher(Twist, 'cmd_vel', 1)
-            self.create_subscription(Twist, 'nav_cmd_vel', self.forward, 1)
+            if self.declare_parameter('backend', 'nav2').value == 'mbf':
+                self.create_subscription(TwistStamped, 'mbf_simple_server/cmd_vel',
+                                         lambda msg: self.forward(msg.twist), 1)
+            else:
+                self.create_subscription(Twist, 'nav_cmd_vel', self.forward, 1)
         self.create_timer(0.1, self.check_map, clock=self.steady)
         self.create_subscription(PointCloud2, 'ouster/points', self.receive, qos_profile_sensor_data)
         self.create_timer(0.03, self.process)
@@ -204,6 +210,9 @@ class Terrain(Node):
     def next_scan(self):
         # Wait for the matching TF without losing every scan to a delayed TF stream.
         now = self.get_clock().now()
+        # Keep a spare scan for delayed TF, but avoid processing a one-second backlog.
+        while len(self.pending) > 2:
+            self.pending.popleft()
         while self.pending:
             cloud = self.pending[0]
             stamp = Time.from_msg(cloud.header.stamp)
@@ -250,18 +259,29 @@ class Terrain(Node):
         msg.info.origin.orientation.w = 1.0
         t = tf.transform.translation
         xyz = transform_points(points, tf.transform)
-        grid, usable = self.surface.update(xyz, stamp.nanoseconds * 1e-9, (t.x, t.y, t.z))
+        diagnostics = self.elevation.get_subscription_count() > 0
+        if self.cloth is None or diagnostics:
+            grid, usable = self.surface.update(xyz, stamp.nanoseconds * 1e-9, (t.x, t.y, t.z))
         if self.cloth is not None:
             position = base.transform.translation
             origin = np.array([position.x, position.y, position.z])
             grid, usable = self.cloth.update(xyz, points, origin)
-        if self.local_publisher.get_subscription_count():
-            local = grid.copy() if self.cloth is None else self.cloth.local_grid()
-            if usable:
-                self.surface.mark_footprint(local, base.transform)
-            msg.data = array('b', local.tobytes())
-            self.local_publisher.publish(msg)
-        if self.elevation.get_subscription_count():
+        if any(pub.get_subscription_count() for pub in self.costmaps):
+            if self.cloth is None:
+                costs = np.where(grid < 0, 255, np.where(grid == 100, 254, 0)).astype(np.uint8)
+                layers = (costs, costs)
+            else:
+                layers = self.cloth.mbf_layers(self.cloth.inflated)
+            cm = Costmap()
+            cm.header = msg.header
+            cm.metadata.update_time = msg.header.stamp
+            cm.metadata.resolution = msg.info.resolution
+            cm.metadata.size_x = cm.metadata.size_y = self.surface.size
+            cm.metadata.origin = msg.info.origin
+            for pub, values in zip(self.costmaps, layers):
+                cm.data = array('B', values.tobytes())
+                pub.publish(cm)
+        if diagnostics:
             self.elevation.publish(self.surface.cloud(msg.header, grid))
         if usable:
             self.surface.mark_footprint(grid, base.transform)

@@ -11,10 +11,23 @@ from offroad_cloth import simulate
 def inflate(layer, options):
     # plugins/inflation.py consumes these keys and ignores the metric aliases.
     width = options.get('kernel_size', 5)
-    mask = binary_dilation(layer > options.get('threshold', .31),
-                           np.ones((width, width), bool), iterations=options.get('iterations', 1))
+    seeds = layer > options.get('threshold', .31)
+    if not seeds.any():
+        return layer.copy()
+    mask = binary_dilation(seeds, np.ones((width, width), bool),
+                           iterations=options.get('iterations', 1))
     result = layer.copy()
     result[mask] = np.maximum(result[mask], options.get('inflation_cost', 1.))
+    return result
+
+
+def mbf_costs(layer):
+    """MoveBaseGridMapLayer::toCostmap, preserving all 256 cost values."""
+    result = np.full(layer.shape, 255, np.uint8)
+    valid = np.isfinite(layer) & (layer != -1)
+    scaled = np.clip((layer[valid] - .15) / (.29 - .15), 0, 1)
+    result[valid] = np.floor(253 * scaled + .5)
+    result[layer >= .30] = 254
     return result
 
 
@@ -39,6 +52,12 @@ class ClothMap:
         self.size = size
         self.memory = np.full((size, size), np.nan, np.float32)
 
+    def mbf_layers(self, inflated=None):
+        local = self.memory + self.offset
+        if inflated is None:
+            inflated = inflate(local, self.options)
+        return mbf_costs(inflated), mbf_costs(local)
+
     def local_grid(self):
         return occupancy(self.memory + self.offset)
 
@@ -50,7 +69,8 @@ class ClothMap:
         cloth_mask = valid & (np.abs(local) < [extent, extent, 1.7]).all(axis=1)
         points = local[cloth_mask]
         if len(points) < 100:
-            return occupancy(inflate(self.memory, self.options)), False
+            self.inflated = inflate(self.memory + self.offset, self.options)
+            return occupancy(self.inflated), False
         origin = points[:, :2].min(axis=0)
         cells = (points[:, :2] - origin) / np.float32(self.resolution)
         width, height = np.ceil(cells.max(axis=0)).astype(int) + 1
@@ -86,5 +106,6 @@ class ClothMap:
         boundary = known & binary_dilation(~known)
         local_cost[boundary] = np.fmax(local_cost[boundary], self.memory[boundary])
         self.memory[known] = local_cost[known]
-        grid = occupancy(inflate(self.memory + self.offset, self.options))
+        self.inflated = inflate(self.memory + self.offset, self.options)
+        grid = occupancy(self.inflated)
         return grid, bool((grid[known] == 0).any())

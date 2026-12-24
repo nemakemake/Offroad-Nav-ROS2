@@ -7,7 +7,7 @@ from unittest.mock import patch
 import numpy as np
 import pytest
 
-from csf import ClothMap, inflate, occupancy
+from csf import ClothMap, inflate, mbf_costs, occupancy
 from offroad_cloth import simulate
 
 
@@ -71,3 +71,13 @@ def test_local_and_global_layers():
     assert local[100, 100] == global_map[100, 100] == 100
     assert local[100, 102] == 0 and global_map[100, 102] == 100
     assert global_map[100, 103] == 0
+
+
+def test_mbf_costs():
+    np.testing.assert_array_equal(mbf_costs(np.array([np.nan, -1, .15, .22, .29, .3])),
+                                  [255, 255, 0, 127, 253, 254])
+    mapper = ClothMap(CONFIG / 'emc_plugin_config_easy.yaml', 200, .15)
+    mapper.memory.fill(0.)
+    mapper.memory[100, 100] = .5
+    global_map, local = mapper.mbf_layers()
+    assert global_map[100, 102] == 254 and local[100, 102] == 0

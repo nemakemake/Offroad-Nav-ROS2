@@ -26,7 +26,25 @@ def main():
     obstacle = '--obstacle' in sys.argv
     detour = '--detour' in sys.argv
     route = '--route' in sys.argv
-    if route:
+    mbf = '--mbf' in sys.argv
+    cancel = '--cancel' in sys.argv
+    cancellation = None
+    trajectories = []
+    if mbf:
+        from mbf_msgs.action import ExePath, GetPath, MoveBase
+        from nav_msgs.msg import Path
+        if obstacle:
+            from collections import deque
+            from nav2_msgs.msg import Costmap
+            maps = deque(maxlen=1)
+            node.create_subscription(Costmap, '/mbf_global_costmap', lambda grid: maps.append(grid), 1)
+        node.create_subscription(Path, '/teb_trajectory', lambda p: trajectories.append(len(p.poses)), 10)
+        action = GetPath if obstacle else MoveBase
+        name = 'get_path' if obstacle else 'move_base'
+        if cancel:
+            action, name = ExePath, 'exe_path'
+        client = ActionClient(node, action, '/mbf_simple_server/' + name)
+    elif route:
         client = ActionClient(node, NavigateThroughPoses, 'navigate_through_poses')
     elif obstacle:
         client = ActionClient(node, ComputePathToPose, 'compute_path_to_pose')
@@ -53,7 +71,19 @@ def main():
         wall = np.array([[wall_x, y, .5 - .48874] for y in np.arange(-.65, .66, .05)])
         points = np.vstack((points, wall))
     waypoint_gap = math.inf
-    if route:
+    if mbf:
+        goal = action.Goal()
+        if cancel:
+            goal.path.header.frame_id = 'odom'
+            for i in range(41):
+                target = PoseStamped()
+                target.header.frame_id = 'odom'
+                target.pose.position.x = i * .1
+                target.pose.orientation.w = 1.
+                goal.path.poses.append(target)
+        else:
+            target = goal.target_pose
+    elif route:
         goal = NavigateThroughPoses.Goal()
         waypoint = PoseStamped()
         waypoint.header.frame_id = 'odom'
@@ -69,8 +99,12 @@ def main():
         goal = NavigateToPose.Goal()
         target = goal.pose
     target.header.frame_id = 'odom'
-    target.pose.position.x = 6. if detour else (4. if obstacle or route else 2.)
+    target.pose.position.x = 6. if detour else (4. if obstacle or route or cancel else 2.)
     target.pose.orientation.w = 1.
+    intermediate = mbf and route
+    if intermediate:
+        target.pose.position.x = 2.
+        target.pose.position.y = 1.
     request = result = None
     frozen_once = False
     start = previous = time.monotonic()
@@ -83,6 +117,8 @@ def main():
             position += travel * math.cos(yaw + turn / 2)
             lateral += travel * math.sin(yaw + turn / 2)
             distance += abs(travel)
+            if detour and '--trace' in sys.argv:
+                print('pose/cmd', position, lateral, yaw, commands[-1].linear.x, commands[-1].angular.z)
             yaw += turn
         c, s = math.cos(yaw), math.sin(yaw)
         rotation = np.array([[c, -s, 0], [s, c, 0], [0, 0, 1]])
@@ -90,7 +126,13 @@ def main():
             local = (wall - [position, lateral, 0.]) @ rotation
             gaps = np.maximum(np.abs(local[:, :2]) - [.95, .6], 0.)
             clearance = min(clearance, np.linalg.norm(gaps, axis=1).min())
-            assert clearance > 0, 'Footprint intersects wall'
+            if clearance <= 0:
+                # Let MBF finish its action before the fixture shuts down ROS.
+                if result and not result.done():
+                    stop = handle.cancel_goal_async()
+                    rclpy.spin_until_future_complete(node, stop, timeout_sec=1.)
+                    rclpy.spin_until_future_complete(node, result, timeout_sec=2.)
+                raise AssertionError(f'Footprint intersects wall at {position=}, {lateral=}, {yaw=}')
         if route:
             waypoint_gap = min(waypoint_gap, math.hypot(position - 2., lateral - 1.))
         if '--freeze' in sys.argv and not frozen_once and commands and commands[-1].linear.x > .1:
@@ -135,21 +177,67 @@ def main():
             handle = request.result()
             assert handle.accepted
             result = handle.get_result_async()
+        if cancel and result and cancellation is None and commands and commands[-1].linear.x > .1:
+            cancellation = handle.cancel_goal_async()
         if result and result.done():
+            if cancel:
+                assert cancellation is not None
+                if not cancellation.done():
+                    rclpy.spin_once(node, timeout_sec=.05)
+                    continue
+                print('cancel status', result.result().status, 'outcome', result.result().result.outcome)
+                assert cancellation.result().goals_canceling
+                assert result.result().status == 5
+                assert result.result().result.outcome == ExePath.Result.CANCELED
+                assert max(trajectories, default=0) >= 3
+                deadline = time.monotonic() + .5
+                while time.monotonic() < deadline:
+                    rclpy.spin_once(node, timeout_sec=.02)
+                assert commands[-1] == Twist()
+                print('active ExePath canceled and stopped')
+                return
             print('status', result.result().status, 'position', position, 'commands', len(commands))
+            if mbf:
+                print('MBF outcome', result.result().result.outcome, result.result().result.message)
+                assert result.result().result.outcome == 0
+                if not obstacle:
+                    assert max(trajectories, default=0) >= 3, 'No optimized TEB received'
+                    print('TEB trajectories', len(trajectories), 'max poses', max(trajectories))
             assert result.result().status == 4
+            if intermediate:
+                intermediate = False
+                target.pose.position.x = 4.
+                target.pose.position.y = 0.
+                request = result = None
+                continue
             if route:
                 print('minimum distance to waypoint', waypoint_gap)
                 assert waypoint_gap < .7
             if obstacle:
                 poses = result.result().result.path.poses
+                assert len(poses) > 2
+                print('path poses', len(poses))
                 crossing = [abs(p.pose.position.y) for p in poses if abs(p.pose.position.x - 2.) < .15]
                 print('lateral deviation at wall', min(crossing))
-                assert min(crossing) > 1.2
+                if mbf:
+                    # GridPath routes a point on csf_inflated. TEB handles footprint clearance.
+                    grid = maps[-1]
+                    m = grid.metadata
+                    costs = np.frombuffer(grid.data, np.uint8).reshape(m.size_y, m.size_x)
+                    cells = [(math.floor((p.pose.position.y - m.origin.position.y) / m.resolution),
+                              math.floor((p.pose.position.x - m.origin.position.x) / m.resolution))
+                             for p in poses]
+                    assert max(np.abs(np.diff(cells, axis=0)).ravel()) <= 2
+                    assert all(costs[cell] != 254 for cell in cells)
+                    assert min(crossing) > .65
+                    assert costs[int(-m.origin.position.y / m.resolution),
+                                 int((wall_x - m.origin.position.x) / m.resolution)] == 254
+                else:
+                    assert min(crossing) > 1.2
             else:
                 print('lateral', lateral, 'length', distance, 'clearance', clearance,
                       'elapsed', now - start - 6)
-                assert math.hypot(position - target.pose.position.x, lateral) < .3
+                assert math.hypot(position - target.pose.position.x, lateral) < (1.0 if mbf else .3)
             # Freeze simulated time as well as input. A steady timer must still stop.
             if '--freeze' not in sys.argv:
                 clock.publish(Clock(clock=rclpy.time.Time(seconds=now - start + 3.).to_msg()))

@@ -1,0 +1,20 @@
+mbf_simple_server:
+  ros__parameters:
+    global_frame: odom
+    robot_frame: base_link
+    odom_topic: /imu/odometry
+    planners: [GlobalPlanner]
+    GlobalPlanner:
+      type: offroad::GlobalPlanner
+    controllers: [TebLocalPlannerROS]
+    TebLocalPlannerROS:
+      type: offroad::TebLocalPlanner
+    planner_frequency: 5.0
+    planner_patience: -1.0
+    planner_max_retries: 2
+    controller_frequency: 12.0
+    controller_patience: 2.0
+    controller_max_retries: 4
+    recovery_enabled: false
+    # Stop on action cancellation even when the plugin delegates to MBF.
+    force_stop_on_cancel: true

@@ -19,7 +19,12 @@ def generate_launch_description():
     }
     scene = LaunchConfiguration('scene')
     navigation = LaunchConfiguration('navigation')
+    backend = LaunchConfiguration('backend')
+    def enabled(name):
+        return IfCondition(PythonExpression([
+            "'", navigation, "'.lower() in ('true', '1') and '", backend, "' == '", name, "'"]))
     terrain_options = {
+        'backend': backend,
         'scene': scene,
         'navigation': ParameterValue(navigation, value_type=bool),
     }
@@ -31,6 +36,7 @@ def generate_launch_description():
         DeclareLaunchArgument('use_sim_time', default_value='true'),
         DeclareLaunchArgument('scene', default_value='easy',
                               choices=['baseline', 'easy', 'medium', 'hard']),
+        DeclareLaunchArgument('backend', default_value='nav2', choices=['mbf', 'nav2']),
         DeclareLaunchArgument('navigation', default_value='true'),
         DeclareLaunchArgument('rviz', default_value='false'),
         SetParameter(name='use_sim_time', value=ParameterValue(
@@ -40,14 +46,16 @@ def generate_launch_description():
         Node(package='tf2_ros', executable='static_transform_publisher',
              name='map_to_odom', arguments=['--frame-id', 'map', '--child-frame-id', 'odom'],
              condition=IfCondition(navigation)),
+        Node(package='mbf_simple_nav', executable='mbf_simple_nav_node',
+             parameters=[str(config.with_name('mbf.yaml'))], condition=enabled('mbf')),
         *[Node(package=package, executable=name, name=name,
                parameters=[str(config), planner_options] if name == 'planner_server' else [str(config)],
-               condition=IfCondition(navigation),
+               condition=enabled('nav2'),
                remappings=[('odom', '/imu/odometry'), ('cmd_vel', 'nav_cmd_vel')])
           for name, package in servers.items()],
         Node(package='nav2_lifecycle_manager', executable='lifecycle_manager',
              name='lifecycle_manager_navigation',
-             condition=IfCondition(LaunchConfiguration('navigation')),
+             condition=enabled('nav2'),
              parameters=[{'autostart': True, 'node_names': list(servers)}]),
         Node(package='rviz2', executable='rviz2', arguments=['-d', str(config.with_name('lidar.rviz'))],
              condition=IfCondition(LaunchConfiguration('rviz'))),

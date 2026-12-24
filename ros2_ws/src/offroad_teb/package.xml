@@ -1,0 +1,28 @@
+<package format="3">
+  <name>offroad_teb</name>
+  <version>0.1.0</version>
+  <description>Barakuda timed elastic band and Move Base Flex adapters</description>
+  <maintainer email="mmk@localhost.localdomain">mmk</maintainer>
+  <license>BSD-3-Clause</license>
+  <buildtool_depend>ament_cmake</buildtool_depend>
+  <depend>libg2o</depend>
+  <depend>eigen</depend>
+  <depend>boost</depend>
+  <depend>suitesparse</depend>
+  <depend>yaml-cpp</depend>
+  <depend>mbf_simple_core</depend>
+  <depend>mbf_msgs</depend>
+  <exec_depend>mbf_simple_nav</exec_depend>
+  <depend>nav2_core</depend>
+  <depend>nav2_costmap_2d</depend>
+  <depend>pluginlib</depend>
+  <depend>tf2_geometry_msgs</depend>
+  <depend>visualization_msgs</depend>
+  <depend>ament_index_cpp</depend>
+  <depend>nav2_msgs</depend>
+  <depend>nav_msgs</depend>
+  <depend>geometry_msgs</depend>
+  <depend>rclcpp</depend>
+  <test_depend>ament_cmake_gtest</test_depend>
+  <export><build_type>ament_cmake</build_type></export>
+</package>

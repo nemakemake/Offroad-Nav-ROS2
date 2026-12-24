@@ -20,11 +20,14 @@
   <exec_depend>launch_ros</exec_depend>
   <exec_depend>ament_index_python</exec_depend>
   <exec_depend>navigation2</exec_depend>
+  <exec_depend>offroad_teb</exec_depend>
+  <exec_depend>mbf_simple_nav</exec_depend>
+  <test_depend>mbf_msgs</test_depend>
   <exec_depend>rviz2</exec_depend>
   <exec_depend>nav2_rviz_plugins</exec_depend>
   <test_depend>ament_cmake_pytest</test_depend>
   <exec_depend>geometry_msgs</exec_depend>
   <test_depend>rosgraph_msgs</test_depend>
-  <test_depend>nav2_msgs</test_depend>
+  <exec_depend>nav2_msgs</exec_depend>
   <export><build_type>ament_cmake</build_type></export>
 </package>
