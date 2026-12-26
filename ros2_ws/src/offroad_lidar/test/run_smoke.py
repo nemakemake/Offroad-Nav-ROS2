@@ -10,10 +10,14 @@ import sys
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     modes = parser.add_mutually_exclusive_group()
+    modes.add_argument('--inputs', action='store_true')
     modes.add_argument('--obstacle', action='store_true')
     modes.add_argument('--detour', action='store_true')
     modes.add_argument('--dome', action='store_true')
     modes.add_argument('--cancel', action='store_true')
+    modes.add_argument('--waypoints', action='store_true')
+    modes.add_argument('--course', choices=['corridor', 'pair', 'moving', 'long', 'blocked'])
+    modes.add_argument('--cancel-route', action='store_true')
     modes.add_argument('--route', action='store_true')
     parser.add_argument('--freeze', action='store_true')
     parser.add_argument('--rate', type=float, default=1., choices=(.25, .5, 1.))
@@ -26,6 +30,10 @@ def main():
     parser.add_argument('--mbf-inflation', choices=['costmap', 'legacy'], default='costmap')
     parser.add_argument('--domain', required=True, type=int)
     args = parser.parse_args()
+    if (args.inputs or args.cancel_route or args.course in ('blocked', 'long')) and args.backend != 'mbf':
+        parser.error('This test requires MBF')
+    if args.waypoints and args.backend != 'mbf':
+        parser.error('--waypoints requires MBF')
     if args.wall_offset and (not args.detour or not abs(args.wall_offset) < .65):
         parser.error('--wall-offset requires --detour and a wall crossing the direct path')
     if args.cancel and (args.backend != 'mbf' or args.freeze):
@@ -42,9 +50,13 @@ def main():
         processes.append(subprocess.Popen([
             'ros2', 'launch', 'offroad_lidar', 'lidar.launch.py', f'scene:={args.scene}', f'backend:={args.backend}',
             f'mbf_inflation:={args.mbf_inflation}', f'rviz:={str(args.rviz).lower()}']))
-        flags = [f'--{key}' for key in ('obstacle', 'cancel', 'detour', 'route', 'dome', 'freeze', 'trace') if getattr(args, key)]
+        flags = [f'--{key}' for key in ('inputs', 'obstacle', 'waypoints', 'cancel', 'detour', 'route', 'dome', 'freeze', 'trace') if getattr(args, key)]
         flags.extend(['--rate', str(args.rate)])
         flags.extend(['--wall-offset', str(args.wall_offset)])
+        if args.course:
+            flags.extend(['--course', args.course])
+        if args.cancel_route:
+            flags.extend(['--waypoints', '--cancel'])
         if args.backend == 'mbf':
             flags.append('--mbf')
         subprocess.run([sys.executable, Path(__file__).with_name('smoke.py'), *flags],

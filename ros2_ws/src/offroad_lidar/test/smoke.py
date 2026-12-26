@@ -16,6 +16,43 @@ from sensor_msgs_py.point_cloud2 import create_cloud_xyz32
 from tf2_ros import TransformBroadcaster
 
 
+def exercise_inputs(node):
+    from costmap_converter_msgs.msg import ObstacleArrayMsg, ObstacleMsg
+    from geometry_msgs.msg import Point32
+    from rclpy.parameter import Parameter
+    from rclpy.parameter_client import AsyncParameterClient
+
+    client = AsyncParameterClient(node, '/mbf_simple_server')
+    assert client.wait_for_services(timeout_sec=12.)
+    key = 'TebLocalPlannerROS.max_vel_x'
+
+    def response(future):
+        rclpy.spin_until_future_complete(node, future, timeout_sec=4.)
+        assert future.done()
+        return future.result()
+
+    for value, expected in [(1.2, True), (6.0, False)]:
+        result = response(client.set_parameters([Parameter(key, value=value)]))
+        assert result.results[0].successful == expected
+    assert response(client.get_parameters([key])).values[0].double_value == 1.2
+    pub = node.create_publisher(ObstacleArrayMsg, '/TebLocalPlannerROS/obstacles', 1)
+    msg = ObstacleArrayMsg()
+    msg.header.frame_id = 'odom'
+    for i, count in enumerate([1, 1, 2, 3]):
+        shape = ObstacleMsg(id=i, radius=.2 if i == 1 else 0.)
+        shape.orientation.w = 1.
+        shape.velocities.twist.linear.x = .1
+        shape.polygon.points = [Point32(x=x, y=y+i) for x, y in
+                                [(1., 4.), (1.5, 4.), (1., 4.5)][:count]]
+        msg.obstacles.append(shape)
+    deadline = time.monotonic() + 5.
+    while not pub.get_subscription_count() and time.monotonic() < deadline:
+        rclpy.spin_once(node, timeout_sec=.05)
+    assert pub.get_subscription_count()
+    pub.publish(msg)
+    return pub
+
+
 def main():
     rclpy.init()
     node = rclpy.create_node('barakuda_fixture')
@@ -23,9 +60,12 @@ def main():
     tf = TransformBroadcaster(node)
     odom = node.create_publisher(Odometry, '/imu/odometry', 5)
     lidar = node.create_publisher(PointCloud2, '/ouster/points', 5)
-    obstacle = '--obstacle' in sys.argv
-    detour = '--detour' in sys.argv
-    route = '--route' in sys.argv
+    course = sys.argv[sys.argv.index('--course') + 1] if '--course' in sys.argv else ''
+    obstacle = '--obstacle' in sys.argv or course == 'blocked'
+    detour = '--detour' in sys.argv or course in ('corridor', 'pair', 'moving')
+    waypoints = '--waypoints' in sys.argv
+    feedback = []
+    route = '--route' in sys.argv or waypoints
     mbf = '--mbf' in sys.argv
     cancel = '--cancel' in sys.argv
     cancellation = None
@@ -55,7 +95,12 @@ def main():
         name = 'get_path' if obstacle else 'move_base'
         if cancel:
             action, name = ExePath, 'exe_path'
-        client = ActionClient(node, action, '/mbf_simple_server/' + name)
+        if waypoints:
+            from waypoint_manager.action import Waypoint
+            action = Waypoint
+            client = ActionClient(node, Waypoint, 'waypoint')
+        else:
+            client = ActionClient(node, action, '/mbf_simple_server/' + name)
     elif route:
         client = ActionClient(node, NavigateThroughPoses, 'navigate_through_poses')
     elif obstacle:
@@ -63,6 +108,7 @@ def main():
     else:
         client = ActionClient(node, NavigateToPose, 'navigate_to_pose')
     rate = float(sys.argv[sys.argv.index('--rate') + 1]) if '--rate' in sys.argv else 1.
+    custom = exercise_inputs(node) if "--inputs" in sys.argv else None
     commands = []
     pending = []
     active = Twist()
@@ -91,11 +137,25 @@ def main():
     if obstacle or detour:
         offset = float(sys.argv[sys.argv.index('--wall-offset') + 1]) if '--wall-offset' in sys.argv else 0.
         wall = np.array([[wall_x, y + offset, .5 - .48874] for y in np.arange(-.65, .66, .05)])
-        points = np.vstack((points, wall))
+        if course == 'corridor':
+            wall = np.array([[x, y, .5 - .48874] for x in np.arange(.1, 6., .05)
+                             for y in (-1.9, 1.9)])
+        elif course == 'blocked':
+            wall[:, 0] = 4.
+        elif course == 'pair':
+            wall = np.vstack((wall + [-.45, .2, 0.], wall + [.45, .2, 0.]))
+        rest_wall = wall.copy()
     waypoint_gap = math.inf
     if mbf:
         goal = action.Goal()
-        if cancel:
+        if waypoints:
+            goal.path.header.frame_id = 'map'
+            for px, py in [(2., 1.), (4., 0.)]:
+                target = PoseStamped()
+                target.pose.position.x, target.pose.position.y = px, py
+                target.pose.orientation.w = 1.
+                goal.path.poses.append(target)
+        elif cancel:
             goal.path.header.frame_id = 'odom'
             for i in range(41):
                 target = PoseStamped()
@@ -123,7 +183,9 @@ def main():
     target.header.frame_id = 'odom'
     target.pose.position.x = 6. if detour else (4. if obstacle or route or cancel else 2.)
     target.pose.orientation.w = 1.
-    intermediate = mbf and route
+    if course == 'long':
+        target.pose.position.x = 34.
+    intermediate = mbf and route and not waypoints
     if intermediate:
         target.pose.position.x = 2.
         target.pose.position.y = 1.
@@ -153,6 +215,8 @@ def main():
         c, s = math.cos(yaw), math.sin(yaw)
         rotation = np.array([[c, -s, 0], [s, c, 0], [0, 0, 1]])
         if detour:
+            if course == 'moving':
+                wall[:, 1] = rest_wall[:, 1] + .35 * math.sin((now - start) * rate)
             local = (wall - [position, lateral, 0.]) @ rotation
             gaps = np.maximum(np.abs(local[:, :2]) - [.95, .6], 0.)
             clearance = min(clearance, np.linalg.norm(gaps, axis=1).min())
@@ -203,11 +267,16 @@ def main():
             msg.twist.twist = commands[-1]
         odom.publish(msg)
         sensor.header.frame_id = 'os_sensor'
-        scan = points if dome else (points - [position, lateral, 1.]) @ rotation
+        observed = np.vstack((points, wall)) if obstacle or detour else points
+        if course == 'long':
+            # Keep sampling the flat plane beyond the original 30 m local window.
+            observed = points + [position, lateral, 0.]
+        scan = observed if dome else (observed - [position, lateral, 1.]) @ rotation
         lidar.publish(create_cloud_xyz32(sensor.header, scan))
         if (request is None and client.server_is_ready() and now - start > 6
                 and (not mbf or len(ready) == 2)):
-            request = client.send_goal_async(goal)
+            request = client.send_goal_async(goal, feedback_callback=(
+                (lambda msg: feedback.append(msg.feedback.current_wp)) if waypoints else None))
         if request and request.done() and result is None:
             handle = request.result()
             assert handle.accepted
@@ -220,38 +289,61 @@ def main():
                 if not cancellation.done():
                     rclpy.spin_once(node, timeout_sec=.05)
                     continue
-                print('cancel status', result.result().status, 'outcome', result.result().result.outcome)
+                print('cancel status', result.result().status)
                 assert cancellation.result().goals_canceling
                 assert result.result().status == 5
-                assert result.result().result.outcome == ExePath.Result.CANCELED
+                if waypoints:
+                    assert not result.result().result.result
+                else:
+                    assert result.result().result.outcome == ExePath.Result.CANCELED
                 assert max(trajectories, default=0) >= 3
                 deadline = time.monotonic() + .5
                 while time.monotonic() < deadline:
                     rclpy.spin_once(node, timeout_sec=.02)
                 assert commands[-1] == Twist()
-                print('active ExePath canceled and stopped')
+                print('active action canceled and stopped')
                 return
             print('status', result.result().status, 'position', position, 'commands', len(commands))
-            if mbf:
+            if course == 'blocked':
+                print("blocked outcome", result.result().result.outcome, result.result().result.message)
+                assert result.result().status == 6 and result.result().result.outcome in (
+                    GetPath.Result.INVALID_GOAL, GetPath.Result.NO_PATH_FOUND)
+                assert all(cmd == Twist() for cmd in commands)
+                print('blocked goal rejected', result.result().result.outcome)
+                return
+            if waypoints:
+                print('Waypoint feedback', feedback)
+                assert result.result().result.result and feedback == [0, 1]
+                assert max(trajectories, default=0) >= 3
+            elif mbf:
                 print('MBF outcome', result.result().result.outcome, result.result().result.message)
                 assert result.result().result.outcome == 0
                 if not obstacle:
                     assert max(trajectories, default=0) >= 3, 'No optimized TEB received'
                     print('TEB trajectories', len(trajectories), 'max poses', max(trajectories))
             assert result.result().status == 4
+            if custom is not None:
+                from costmap_converter_msgs.msg import ObstacleArrayMsg
+                peak = max(cmd.linear.x for cmd in commands)
+                print('limited peak velocity', peak)
+                assert .1 < peak <= 1.2
+                custom.publish(ObstacleArrayMsg())
             if intermediate:
                 intermediate = False
                 target.pose.position.x = 4.
                 target.pose.position.y = 0.
                 request = result = None
                 continue
+            if course == 'long':
+                assert max(trajectories) - 1 < max_intervals
+                assert math.hypot(position - 34., lateral) < 1.
             if detour and mbf:
                 assert max(trajectories) - 1 < max_intervals, 'TEB reached max_samples'
                 if '--freeze' in sys.argv:
                     assert frozen_once, 'The fixture never paused in motion'
             if route:
                 print('minimum distance to waypoint', waypoint_gap)
-                assert waypoint_gap < .7
+                assert waypoint_gap < (1. if waypoints else .7)
             if obstacle:
                 poses = result.result().result.path.poses
                 assert len(poses) > 2

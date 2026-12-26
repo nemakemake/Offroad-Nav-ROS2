@@ -10,7 +10,8 @@ mbf_simple_server:
     TebLocalPlannerROS:
       type: offroad::TebLocalPlanner
     planner_frequency: 5.0
-    planner_patience: -1.0
+    # MBF 1.2.1 disables the deadline only at zero. Keep the two retries below.
+    planner_patience: 0.0
     planner_max_retries: 2
     controller_frequency: 12.0
     controller_patience: 2.0

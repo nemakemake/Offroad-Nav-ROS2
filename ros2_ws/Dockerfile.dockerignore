@@ -1,0 +1,9 @@
+**
+!ros2_ws/src/**
+!scripts/launch_jazzy.sh
+!nav_stack/src/Barakuda/teb_local_planner/**
+!nav_stack/src/Barakuda/barakuda_bringup/config/lidarsimtuned/**
+!nav_stack/src/Barakuda/waypoint_manager/action/**
+!nav_stack/src/Barakuda/elevation_mapping_cupy/elevation_mapping_cupy/script/elevation_mapping_cupy/plugins/inflation.py
+**/__pycache__
+!ros2_ws/ci.sh

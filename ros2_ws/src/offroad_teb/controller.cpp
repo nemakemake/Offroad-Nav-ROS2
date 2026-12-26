@@ -1,6 +1,7 @@
 #include "controller.hpp"
 #include <nav2_costmap_2d/cost_values.hpp>
 #include <teb_local_planner/optimal_planner.h>
+#include <teb_local_planner/recovery_behaviors.h>
 #include <nav2_costmap_2d/footprint_collision_checker.hpp>
 #include <ament_index_cpp/get_package_share_directory.hpp>
 #include <yaml-cpp/yaml.h>
@@ -25,14 +26,17 @@ struct FootprintCheck : CollisionModel {
 
 struct Controller::Impl {
   TebConfig cfg;
-  ObstContainer obstacles;
+  ObstContainer obstacles, custom;
   ViaPointContainer via;
   std::vector<geometry_msgs::msg::Point> footprint;
   double outer_radius = 0;
   Plan path;
   bool reached = false;
   TebOptimalPlanner planner;
-  double last_oscillation = 0;
+  double last_oscillation = 0, last_infeasible = 0;
+  int failures = 0;
+  FailureDetector detector;
+  Twist last_cmd;
   bool current_best = false;
   RotType preferred = RotType::none;
 
@@ -40,6 +44,12 @@ struct Controller::Impl {
     // Barakuda explicitly forces oscillating=true. current_best_ exists only
     // after a valid command. Keep the original duration check on every cycle.
     if (!cfg.recovery.oscillation_recovery) return;
+    double omega = cfg.robot.max_vel_theta;
+    double limit = last_cmd.linear.x >= 0 ? cfg.robot.max_vel_x : cfg.robot.max_vel_x_backwards;
+    if (cfg.robot.min_turning_radius != 0 && limit > 0)
+      omega = std::max(omega, limit / std::abs(cfg.robot.min_turning_radius));
+    detector.update(last_cmd, cfg.robot.max_vel_x, cfg.robot.max_vel_x_backwards, omega,
+                    cfg.recovery.oscillation_v_eps, cfg.recovery.oscillation_omega_eps);
     if (now - last_oscillation >= cfg.recovery.oscillation_recovery_min_duration)
       preferred = velocity.angular.z > 0 ? RotType::left : RotType::right;
     last_oscillation = now;
@@ -80,6 +90,7 @@ struct Controller::Impl {
     if (polygon.size() < 3) throw std::runtime_error("Invalid TEB footprint");
     cfg.robot_model = boost::make_shared<PolygonRobotFootprint>(polygon);
     planner.initialize(cfg, &obstacles, &via);
+    detector.setBufferLength(std::round(cfg.recovery.oscillation_filter_duration * 12.));
   }
 
   // The simulator supplies a common odom frame. Preserve the original first
@@ -118,6 +129,20 @@ struct Controller::Impl {
         if (distance_points2d(local[previous].pose.position, point) < tr.global_plan_viapoint_sep) continue;
         via.emplace_back(point.x, point.y);
         previous = j;
+      }
+    }
+    // Keep Barakuda's exact guard. A contiguous window ending at global
+    // index i-1 normally fails this test, even after an infeasible plan.
+    int goal_idx = int(i) - 1;
+    const auto now = rclcpp::Time(robot.header.stamp).seconds();
+    if (cfg.recovery.shrink_horizon_backup && goal_idx < int(local.size()) - 1 &&
+        (failures > 0 || now - last_infeasible < cfg.recovery.shrink_horizon_min_duration)) {
+      int reduction = goal_idx / 2;
+      if (failures > 9) reduction /= 2;
+      int end = int(local.size()) - reduction - 1;
+      if (end > 0 && goal_idx >= reduction) {
+        i -= reduction;
+        local.resize(end);
       }
     }
     if (tr.global_plan_overwrite_orientation) {
@@ -161,8 +186,53 @@ struct Controller::Impl {
 
 Controller::Controller() : impl_(std::make_unique<Impl>()) {}
 Controller::~Controller() = default;
+
+static double& setting(TebConfig& cfg, const std::string& key) {
+  if (key == "max_vel_x") return cfg.robot.max_vel_x;
+  if (key == "max_vel_theta") return cfg.robot.max_vel_theta;
+  if (key == "min_obstacle_dist") return cfg.obstacles.min_obstacle_dist;
+  if (key == "weight_obstacle") return cfg.optim.weight_obstacle;
+  if (key == "weight_viapoint") return cfg.optim.weight_viapoint;
+  if (key == "xy_goal_tolerance") return cfg.goal_tolerance.xy_goal_tolerance;
+  if (key == "yaw_goal_tolerance") return cfg.goal_tolerance.yaw_goal_tolerance;
+  if (key == "max_global_plan_lookahead_dist") return cfg.trajectory.max_global_plan_lookahead_dist;
+  throw std::invalid_argument(key);
+}
+double Controller::parameter(const std::string& key) { return setting(impl_->cfg, key); }
+void Controller::configure(const std::string& key, double value) {
+  setting(impl_->cfg, key) = value;
+}
+
+void Controller::custom(const Obstacles& msg) {
+  ObstContainer next;
+  for (const auto& ob : msg.obstacles) {
+    const auto& pts = ob.polygon.points;
+    if (pts.empty()) continue;
+    auto xy = [](const auto& p) { return Eigen::Vector2d(p.x, p.y); };
+    ObstaclePtr shape;
+    if (pts.size() == 1 && ob.radius > 0)
+      shape = boost::make_shared<CircularObstacle>(xy(pts.front()), ob.radius);
+    else if (pts.size() == 1)
+      shape = boost::make_shared<PointObstacle>(xy(pts.front()));
+    else if (pts.size() == 2)
+      shape = boost::make_shared<LineObstacle>(xy(pts.front()), xy(pts.back()));
+    else {
+      auto polygon = boost::make_shared<PolygonObstacle>();
+      for (const auto& point : pts) polygon->pushBackVertex(xy(point));
+      polygon->finalizePolygon();
+      shape = polygon;
+    }
+    shape->setCentroidVelocity(ob.velocities, ob.orientation);
+    next.push_back(shape);
+  }
+  impl_->custom.swap(next);
+}
 void Controller::reset() {
   impl_->planner.clearPlanner();
+  impl_->detector.clear();
+  impl_->failures = 0;
+  impl_->last_infeasible = 0;
+  impl_->last_cmd = Twist();
   impl_->current_best = false;
   impl_->planner.setPreferredTurningDir(RotType::none);
   impl_->preferred = RotType::none;
@@ -184,6 +254,9 @@ bool Controller::compute(const Pose& robot, const Twist& velocity, Grid& grid,
   command = Twist();
   optimized.clear();
   auto fail = [&](const char* reason) {
+    ++state.failures;
+    state.last_infeasible = rclcpp::Time(robot.header.stamp).seconds();
+    state.last_cmd = Twist();
     error = reason;
     state.planner.clearPlanner();
     return false;
@@ -207,6 +280,7 @@ bool Controller::compute(const Pose& robot, const Twist& velocity, Grid& grid,
   state.configureBackupModes(rclcpp::Time(robot.header.stamp).seconds(), velocity);
   state.current_best = false;
   state.updateObstacles(PoseSE2(robot.pose), grid, 15.);
+  state.obstacles.insert(state.obstacles.end(), state.custom.begin(), state.custom.end());
   auto& planner = state.planner;
   if (!planner.plan(local, &velocity, tolerance.free_goal_vel) || planner.hasDiverged())
     return fail("TEB optimization failed or diverged");
@@ -222,6 +296,8 @@ bool Controller::compute(const Pose& robot, const Twist& velocity, Grid& grid,
   state.current_best = true;
   command.linear.x = std::clamp(vx, -cfg.robot.max_vel_x_backwards, cfg.robot.max_vel_x);
   command.angular.z = std::clamp(omega, -cfg.robot.max_vel_theta, cfg.robot.max_vel_theta);
+  state.failures = 0;
+  state.last_cmd = command;
   for (int i = 0; i < planner.teb().sizePoses(); ++i) {
     Pose pose;
     pose.header = robot.header;

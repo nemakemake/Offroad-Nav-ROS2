@@ -53,6 +53,40 @@ class ClothMap:
         self.size = size
         self.memory = np.full((size, size), np.nan, np.float32)
 
+    def enable_window(self, path):
+        config = yaml.safe_load(Path(path).read_text())
+        if config['resolution'] != self.resolution:
+            raise ValueError('EMC resolution differs from CSF')
+        self.global_size = self.size
+        self.size = round(config['map_length'] / self.resolution)
+        self.center = np.zeros(2, dtype=int)
+        self.memory = np.full((self.size, self.size), np.nan, np.float32)
+
+    def move_to(self, xy):
+        # elevation_mapping.py move_to/shift_map_xy, arrays here use row=y.
+        delta = np.rint((xy - self.center * self.resolution) / self.resolution).astype(int)
+        self.center += delta
+        if not delta.any():
+            return
+        self.memory = np.roll(self.memory, -delta[::-1], axis=(0, 1))
+        for axis, shift in enumerate(delta[::-1]):
+            if shift:
+                exposed = slice(-shift, None) if shift > 0 else slice(None, -shift)
+                self.memory.swapaxes(axis, 0)[exposed] = np.nan
+
+    def project_global(self, local, unknown):
+        if not hasattr(self, 'center'):
+            return local
+        out = np.full((self.global_size, self.global_size), unknown, local.dtype)
+        offset = self.center[::-1] + (self.global_size - self.size) // 2
+        lo = np.maximum(0, offset)
+        hi = np.minimum(self.global_size, offset + self.size)
+        if np.all(hi > lo):
+            dest = tuple(map(slice, lo, hi))
+            source = tuple(map(slice, lo - offset, hi - offset))
+            out[dest] = local[source]
+        return out
+
     def use_global_radius(self, path):
         """Apply costmap_global.yaml through the original square CSF dilation."""
         config = yaml.safe_load(Path(path).read_text())
@@ -69,13 +103,16 @@ class ClothMap:
         local = self.memory + self.offset
         if inflated is None:
             inflated = inflate(local, self.options)
-        return mbf_costs(inflated), mbf_costs(local)
+        return self.project_global(mbf_costs(inflated), 255), mbf_costs(local)
 
     def local_grid(self):
         return occupancy(self.memory + self.offset)
 
     def update(self, xyz, raw, base):
         # The fusion kernels work in odometry axes relative to base_link.
+        if hasattr(self, 'center'):
+            self.move_to(base[:2])
+        center = getattr(self, 'center', 0)
         local = (xyz - base).astype(np.float32)
         extent = self.params['lenght_view']
         valid = np.isfinite(local).all(axis=1)
@@ -83,7 +120,7 @@ class ClothMap:
         points = local[cloth_mask]
         if len(points) < 100:
             self.inflated = inflate(self.memory + self.offset, self.options)
-            return occupancy(self.inflated), False
+            return self.project_global(occupancy(self.inflated), -1), False
         origin = points[:, :2].min(axis=0)
         cells = (points[:, :2] - origin) / np.float32(self.resolution)
         width, height = np.ceil(cells.max(axis=0)).astype(int) + 1
@@ -99,14 +136,14 @@ class ClothMap:
 
         # pointcloud_csf_base_layer.py takes the highest return in a 20 m square.
         mask = valid & (raw != 0).all(axis=1) & (np.abs(local) < [10., 10., 2.]).all(axis=1)
-        bins = np.floor(xyz[mask, :2] / self.resolution + self.size / 2).astype(int)
+        bins = np.floor(xyz[mask, :2] / self.resolution + self.size / 2).astype(int) - center
         inside = ((bins >= 0) & (bins < self.size)).all(axis=1)
         bx, by = bins[inside].T
         top = np.full_like(self.memory, -np.inf)
         np.maximum.at(top, (by, bx), local[mask, 2][inside])
 
         # Project the scan-aligned cloth into the fixed ROS grid.
-        start = np.floor((origin + base[:2]) / self.resolution + self.size / 2).astype(int)
+        start = np.floor((origin + base[:2]) / self.resolution + self.size / 2).astype(int) - center
         ox, oy = start
         rows, cols = np.nonzero(np.isfinite(top))
         overlap = ((rows >= oy) & (rows < oy + height) &
@@ -121,4 +158,4 @@ class ClothMap:
         self.memory[known] = local_cost[known]
         self.inflated = inflate(self.memory + self.offset, self.options)
         grid = occupancy(self.inflated)
-        return grid, bool((grid[known] == 0).any())
+        return self.project_global(grid, -1), bool((grid[known] == 0).any())

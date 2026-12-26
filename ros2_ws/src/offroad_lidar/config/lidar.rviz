@@ -41,11 +41,19 @@ Visualization Manager:
       Style: Points
       Size (Pixels): 2
     - Class: rviz_default_plugins/Path
-      Name: Nav2 plan
+      Name: Global plan
       Enabled: true
       Topic:
         Value: /plan
       Color: 40; 255; 100
+    - Class: rviz_default_plugins/Path
+      Name: Optimized TEB
+      Enabled: true
+      Topic:
+        Value: /teb_trajectory
+      Color: 255; 160; 30
+      Line Style: Billboards
+      Line Width: 0.06
     - Class: rviz_default_plugins/Polygon
       Name: Barakuda
       Enabled: true

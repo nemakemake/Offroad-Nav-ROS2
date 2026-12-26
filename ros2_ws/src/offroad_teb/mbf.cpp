@@ -156,11 +156,62 @@ class GlobalPlanner : public mbf_simple_core::SimplePlanner {
 class TebLocalPlanner : public mbf_simple_core::SimpleController {
   MapInput map_;
   Controller controller_;
+  rclcpp::Subscription<Obstacles>::SharedPtr custom_;
+  rclcpp::node_interfaces::PostSetParametersCallbackHandle::SharedPtr callback_;
+  std::map<std::string,std::string> keys_;
   std::mutex mutex_;
   rclcpp::Publisher<Path>::SharedPtr publisher_;
  public:
-  void initialize(std::string, const std::shared_ptr<::TF>&, const rclcpp::Node::SharedPtr& node) override {
+  void initialize(std::string, const std::shared_ptr<::TF>& tf, const rclcpp::Node::SharedPtr& node) override {
     map_.subscribe(node, "mbf_local_costmap");
+    for (std::string key : {"max_vel_x", "max_vel_theta", "min_obstacle_dist", "weight_obstacle",
+                            "weight_viapoint", "xy_goal_tolerance", "yaw_goal_tolerance",
+                            "max_global_plan_lookahead_dist"}) {
+      const auto name = "TebLocalPlannerROS." + key;
+      keys_[name] = key;
+      rcl_interfaces::msg::ParameterDescriptor descriptor;
+      rcl_interfaces::msg::FloatingPointRange bounds;
+      // TebLocalPlannerReconfigure.cfg ranges, with velocity increases capped by the profile.
+      bounds.from_value = 0.;
+      bounds.to_value = 1000.;
+      if (key.rfind("max_vel_",0) == 0) {
+        bounds.from_value = .01;
+        bounds.to_value = controller_.parameter(key);
+      } else if (key == "max_global_plan_lookahead_dist") bounds.to_value = 50.;
+      else if (key == "min_obstacle_dist") bounds.to_value = 10.;
+      else if (key == "xy_goal_tolerance" || key == "yaw_goal_tolerance") {
+        bounds.from_value = .001;
+        bounds.to_value = key == "xy_goal_tolerance" ? 10. : 3.2;
+      }
+      descriptor.floating_point_range.push_back(bounds);
+      controller_.configure(key, node->declare_parameter<double>(name, controller_.parameter(key), descriptor));
+    }
+    callback_ = node->add_post_set_parameters_callback([this](const auto& params) {
+      std::lock_guard lock(mutex_);
+      for (const auto& p : params) {
+        auto it = keys_.find(p.get_name());
+        if (it != keys_.end()) controller_.configure(it->second, p.as_double());
+      }
+    });
+    custom_ = node->create_subscription<Obstacles>("TebLocalPlannerROS/obstacles", 1,
+      [this, tf, logger=node->get_logger()](Obstacles::UniquePtr msg) {
+        try {
+          if (!msg->obstacles.empty() && msg->header.frame_id != "odom") {
+            auto transform = tf->lookupTransform("odom", msg->header.frame_id, tf2::TimePointZero);
+            for (auto& ob : msg->obstacles)
+              for (auto& p : ob.polygon.points) {
+                geometry_msgs::msg::Point in, out;
+                in.x = p.x; in.y = p.y; in.z = p.z;
+                tf2::doTransform(in, out, transform);
+                p.x = out.x; p.y = out.y; p.z = out.z;
+              }
+          }
+          std::lock_guard lock(mutex_);
+          controller_.custom(*msg);
+        } catch (const tf2::TransformException& e) {
+          RCLCPP_WARN(logger, "%s", e.what());
+        }
+      });
     publisher_ = node->create_publisher<Path>("teb_trajectory", 1);
   }
   // As in TebLocalPlannerROS, delegate stopping and cancellation to MBF.

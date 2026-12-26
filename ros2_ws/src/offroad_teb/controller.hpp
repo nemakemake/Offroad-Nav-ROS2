@@ -3,6 +3,7 @@
 #include <geometry_msgs/msg/twist.hpp>
 #include <nav2_costmap_2d/costmap_2d.hpp>
 #include <memory>
+#include <costmap_converter_msgs/msg/obstacle_array_msg.hpp>
 
 namespace offroad {
 using Pose = geometry_msgs::msg::PoseStamped;
@@ -10,11 +11,15 @@ using Twist = geometry_msgs::msg::Twist;
 using Plan = std::vector<Pose>;
 using Grid = nav2_costmap_2d::Costmap2D;
 
+using Obstacles = costmap_converter_msgs::msg::ObstacleArrayMsg;
 class Controller {
  public:
   Controller();
   ~Controller();
   void reset();
+  void custom(const Obstacles& msg);
+  double parameter(const std::string& key);
+  void configure(const std::string& key, double value);
   bool setPlan(const Plan& plan);
   bool reached() const;
   bool compute(const Pose& robot, const Twist& velocity, Grid& grid, Twist& command,

@@ -158,6 +158,8 @@ class Terrain(Node):
                 raise ValueError(f'Unsupported scene: {scene}')
             self.cloth = ClothMap(config / f'emc_plugin_config_{scene}.yaml',
                                   self.surface.size, self.surface.resolution)
+            if backend == 'mbf':
+                self.cloth.enable_window(config / 'emc_core_param.yaml')
             if backend == 'mbf' and inflation == 'costmap':
                 self.cloth.use_global_radius(config / 'costmap_global.yaml')
         self.elevation = self.create_publisher(PointCloud2, 'elevation', 1)
@@ -169,6 +171,8 @@ class Terrain(Node):
         qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         self.navigation = self.declare_parameter('navigation', True).value
         self.publisher = self.create_publisher(OccupancyGrid, 'terrain_map', qos)
+        self.local_publisher = (self.create_publisher(OccupancyGrid, 'terrain_local', qos)
+                                if backend == 'nav2' else None)
         self.costmaps = [self.create_publisher(Costmap, f'mbf_{layer}_costmap', qos)
                          for layer in ('global', 'local')]
         self.pending = deque(maxlen=10)
@@ -270,6 +274,12 @@ class Terrain(Node):
             position = base.transform.translation
             origin = np.array([position.x, position.y, position.z])
             grid, usable = self.cloth.update(xyz, points, origin)
+        if self.local_publisher is not None and self.local_publisher.get_subscription_count():
+            local = grid.copy() if self.cloth is None else self.cloth.local_grid()
+            if usable:
+                self.surface.mark_footprint(local, base.transform)
+            msg.data = array('b', local.tobytes())
+            self.local_publisher.publish(msg)
         if any(pub.get_subscription_count() for pub in self.costmaps):
             if self.cloth is None:
                 costs = np.where(grid < 0, 255, np.where(grid == 100, 254, 0)).astype(np.uint8)
@@ -283,6 +293,13 @@ class Terrain(Node):
             cm.metadata.size_x = cm.metadata.size_y = self.surface.size
             cm.metadata.origin = msg.info.origin
             for pub, values in zip(self.costmaps, layers):
+                if pub is self.costmaps[1] and hasattr(self.cloth, 'center'):
+                    from copy import deepcopy
+                    cm.metadata.origin = deepcopy(msg.info.origin)
+                    cm.metadata.size_x = cm.metadata.size_y = self.cloth.size
+                    x, y = (self.cloth.center - self.cloth.size / 2) * self.cloth.resolution
+                    cm.metadata.origin.position.x = float(x)
+                    cm.metadata.origin.position.y = float(y)
                 cm.data = array('B', values.tobytes())
                 pub.publish(cm)
         if diagnostics:

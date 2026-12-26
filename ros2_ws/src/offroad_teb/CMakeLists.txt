@@ -5,7 +5,7 @@ find_package(Python3 REQUIRED COMPONENTS Interpreter)
 find_package(Eigen3 REQUIRED)
 find_package(Boost REQUIRED COMPONENTS thread)
 find_package(yaml-cpp REQUIRED)
-set(deps nav2_msgs nav_msgs geometry_msgs rclcpp nav2_core nav2_costmap_2d tf2_geometry_msgs
+set(deps costmap_converter_msgs nav2_msgs nav_msgs geometry_msgs rclcpp nav2_core nav2_costmap_2d tf2_geometry_msgs
     pluginlib visualization_msgs ament_index_cpp mbf_simple_core mbf_msgs)
 foreach(dep IN LISTS deps)
   find_package(${dep} REQUIRED)
@@ -23,7 +23,7 @@ if(result)
   message(FATAL_ERROR "Failed to prepare TEB sources")
 endif()
 add_library(offroad_teb SHARED vendor/src/astar.cpp vendor/src/grid_path.cpp vendor/src/quadratic_calculator.cpp controller.cpp mbf.cpp ${port}/src/optimal_planner.cpp ${port}/src/timed_elastic_band.cpp
-            ${port}/src/obstacles.cpp)
+            ${port}/src/recovery_behaviors.cpp ${port}/src/obstacles.cpp)
 target_compile_features(offroad_teb PRIVATE cxx_std_17)
 target_compile_options(offroad_teb PRIVATE -O1 -g0)
 target_include_directories(offroad_teb PRIVATE . vendor/include ${port} ${port}/include ${G2O_INCLUDE} ${CSPARSE_INCLUDE})

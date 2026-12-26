@@ -22,6 +22,11 @@ The runner launches the stack and fixture, then shuts down both. Choose a free l
 | --- | --- |
 | `--scene easy`, `medium`, `hard`, `baseline` | Select the mapping pipeline independently of the synthetic test |
 | `--backend mbf`, `--backend nav2` | Choose the action server |
+| `--waypoints`, `--cancel-route` | Complete or cancel a two-pose Barakuda Waypoint action |
+| `--course corridor`, `pair`, `moving` | Drive between walls, around a pair of walls or around a wall moving in synthetic scans |
+| `--course blocked` | Verify GetPath rejects a blocked goal without commanding motion |
+| `--course long` | Drive 34 m on flat ground beyond the initial local window |
+| `--inputs` | Set a live speed limit, reject an excessive value and publish four custom obstacle types away from the path |
 | `--cancel` | Cancel a moving MBF ExePath and verify the stop |
 | `--mbf-inflation costmap`, `legacy` | Use the configured global radius or the original CSF plugin defaults |
 | `--wall-offset 0.4`, `--wall-offset -0.4` | Shift the obstacle along y in the detour test |
@@ -45,7 +50,7 @@ The Jazzy mbf_simple_nav server loads two pluginlib adapters. In the odom frame 
 
 - [port.py](src/offroad_teb/port.py) prepares the bundled [Barakuda optimizer](../nav_stack/src/Barakuda/teb_local_planner) in the CMake build directory. It adapts message types, g2o registration and the collision interface. The graph, edges, band and obstacle calculations are compiled from the checkout. The adapter loads the original single-layer polygon profile at initialization.
 - [mbf.cpp](src/offroad_teb/mbf.cpp) uses [Noetic global_planner sources](src/offroad_teb/vendor/README.md) with astar_default.yaml. In navigation.launch.xml this profile overrides the initial planner rate with 5 Hz. The controller target is 12 Hz. Timings can exceed the 83 ms cycle on a laptop.
-- [controller.cpp](src/offroad_teb/controller.cpp) implements the active differential-drive branch and the forced oscillation flag in the original wrapper. The ROS 1 dynamic reconfigure interface, marker feedback, alternative planners, extra obstacle inputs and full wrapper recovery behavior are outside the tested path. The ROS 2 server handles cancellation. Server timing and recovery semantics still need comparison against recorded ROS 1 runs.
+- [controller.cpp](src/offroad_teb/controller.cpp) implements the active differential-drive branch and the forced oscillation flag in the original wrapper. The port builds the original FailureDetector and includes horizon reduction. Marker feedback, alternative planners and full recovery parity remain unverified. The ROS 2 server handles cancellation. Server timing and recovery semantics still need comparison against recorded ROS 1 runs.
 
 ### Reproducing the TEB size regression
 
@@ -88,15 +93,31 @@ With navigation disabled, the mapper publishes no velocity commands. RViz displa
 
 ## CPU mapping
 
+### Laptop launch and MBF interfaces
+
+After building, run `../scripts/launch_jazzy.sh backend:=mbf rviz:=true` from ros2_ws. It sources Jazzy, optional local dependencies in .deps/opt/ros/jazzy, and the workspace. Use an isolated domain for synthetic input.
+
+- `/waypoint` uses [Waypoint.action](../nav_stack/src/Barakuda/waypoint_manager/action/Waypoint.action) and waypoint_manager.yml from the original checkout. Send 1–256 poses. The server reports zero-based indices, checks intermediate poses every 0.5 s within 1 m and waits for MBF success at the final pose. Concurrent routes are rejected. Cancellation propagates to MoveBase.
+- Publish `costmap_converter_msgs/msg/ObstacleArrayMsg` on `/TebLocalPlannerROS/obstacles`. The plugin transforms vertices into odom. An empty array clears the previous set. The moving-wall fixture uses lidar returns and does not measure velocity prediction.
+- Run `ros2 param set /mbf_simple_server TebLocalPlannerROS.max_vel_x 1.2` in a sourced terminal. Other live keys under the same prefix are max_vel_theta, xy_goal_tolerance, yaw_goal_tolerance, weight_obstacle, weight_viapoint, min_obstacle_dist and max_global_plan_lookahead_dist. Speed limits cannot exceed their initial profile values.
+- [MBF 1.2.1](https://github.com/naturerobots/move_base_flex/blob/cf092cb0256f695aeaa187bb25e4f9121e285503/mbf_abstract_nav/src/abstract_planner_execution.cpp#L179) treats the original planner_patience=-1 as expired. Zero disables the deadline while preserving two retries.
+- The noisy 5% slope test shows false obstacles with the original 100 iterations in easy and medium. The test also checks 150 iterations with the same input. Launch profiles are unchanged.
+
+### Reproducing CPU checks
+
+Run `./ci.sh` after building in a sourced Jazzy environment with domains 81–87 free. To build the optional CPU image from the repository root, run `docker build -f ros2_ws/Dockerfile -t offroad-jazzy .` then `docker run --rm offroad-jazzy ./ci.sh`. The default image command starts MBF without a simulator.
+
+To generate a terrain mesh separately, install `usd-core==26.11`, `perlin-noise==1.14` and NumPy in a Python environment. Run `python3 ../scripts/terrain_cpu.py /tmp/terrain.usda` from ros2_ws with a new output path. The script calls the bundled terrain generator, writes a Z-up collision mesh in meters and checks the saved geometry. Physics and RTX sensor behavior require Isaac Sim.
+
 ### Reference path and remaining differences
 
 The reference is commit `69640cf` in this repository. Follow [navigation.launch.xml](../nav_stack/src/Barakuda/barakuda_bringup/launch/modules/navigation.launch.xml) and [lidarsimtuned](../nav_stack/src/Barakuda/barakuda_bringup/config/lidarsimtuned). The checkout includes three named plugin profiles. The generic emc_plugin_config.yaml referenced by emc_setup.yaml is absent.
 
 - [cloth.cpp](src/offroad_lidar/cloth.cpp) translates the inversion, springs, contact, and iteration rules of [csf_gpu.py](../nav_stack/src/Barakuda/elevation_mapping_cupy/elevation_mapping_cupy/script/elevation_mapping_cupy/fusion/csf_gpu.py). Hard-scene smoothing uses deterministic snapshots. CUDA writes in place. Floating point and write ordering can change results.
-- [csf.py](src/offroad_lidar/csf.py) projects the cloth and highest returns onto the fixed odom grid. It uses the original 10 m half-width for the base layer and the scene-specific cloth crop. It retains boundary costs in odom. The original rolling GridMap, plugin scheduling and atomic cell collisions are approximated. The CPU implementation computes the current residual before inflation.
+- [csf.py](src/offroad_lidar/csf.py) projects the cloth and highest returns onto the fixed odom grid. It uses the original 10 m half-width for the base layer and the scene-specific cloth crop. It retains boundary costs in odom. For MBF the residual rolls in 0.15 m cells with a 200 × 200 local window. Uncovered strips and global cells outside the window are unknown. Plugin scheduling and atomic cell collisions remain approximations. The CPU implementation computes the current residual before inflation.
 - The local 30 m window consumes /mbf_local_costmap (CSF residual). The MBF global planner consumes /mbf_global_costmap (inflated residual). The original [inflation plugin](../nav_stack/src/Barakuda/elevation_mapping_cupy/elevation_mapping_cupy/script/elevation_mapping_cupy/plugins/inflation.py) accepts threshold and kernel_size. It ignores obstacle_threshold and inflation_radius_m in the profiles. Its effective defaults are 0.31 and 5 × 5. The parity test executes this plugin with NumPy adapters for the CuPy transfers.
 - MBF uses nav2_msgs/Costmap with thresholds 0.15, 0.29 and 0.30. Both plugins clear the padded footprint and adjacent cells in their private copies. Nav2 uses a quantized OccupancyGrid. Nav2 adds its own clearance costs. As in astar_default.yaml, A* may cross unknown space in the three CSF profiles. The launch provides identity map → odom for simulation. The mapper preserves observed obstacles inside the footprint. Its separate elevation and variance estimates are diagnostics.
-- The command gate reads [teb_default.yaml](../nav_stack/src/Barakuda/barakuda_bringup/config/lidarsimtuned/teb_default.yaml) and applies the differential-drive, independent-axis case of [saturateVelocity](../nav_stack/src/Barakuda/teb_local_planner/src/teb_local_planner_ros.cpp). It caps forward motion at the lower of the single layer and robot limits (2.78 m/s), reverse at 0.5 m/s and yaw at 1 rad/s. RPP requests 0.6 m/s nominally. The optimizer applies the original startup callback after the per-layer assignment. Its internal max_vel_x returns to the YAML value of 5 m/s. The independent output gate retains the 2.78 m/s limit. The startup values come from the bundled cfg definitions and YAML. Live dynamic reconfiguration and runtime parity need separate checks against ROS 1.
+- The command gate reads [teb_default.yaml](../nav_stack/src/Barakuda/barakuda_bringup/config/lidarsimtuned/teb_default.yaml) and applies the differential-drive, independent-axis case of [saturateVelocity](../nav_stack/src/Barakuda/teb_local_planner/src/teb_local_planner_ros.cpp). It caps forward motion at the lower of the single layer and robot limits (2.78 m/s), reverse at 0.5 m/s and yaw at 1 rad/s. RPP requests 0.6 m/s nominally. The optimizer applies the original startup callback after the per-layer assignment. Its internal max_vel_x returns to the YAML value of 5 m/s. The independent output gate retains the 2.78 m/s limit. The startup values come from the bundled cfg definitions and YAML. The live ROS 2 parameters below cover a subset of dynamic_reconfigure.
 - The OSDome and wall tests are synthetic inputs. Scene selection loads parameters only. A matching GPU recording is required to quantify remaining differences.
 
 ### Experimental baseline

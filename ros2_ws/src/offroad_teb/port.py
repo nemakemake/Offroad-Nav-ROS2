@@ -8,11 +8,11 @@ source, build = map(Path, sys.argv[1:])
 include = source / 'include/teb_local_planner'
 files = list((include / 'g2o_types').glob('*.h'))
 files += [include / name for name in (
-    'misc.h', 'pose_se2.h', 'distance_calculations.h', 'obstacles.h',
+    'recovery_behaviors.h', 'misc.h', 'pose_se2.h', 'distance_calculations.h', 'obstacles.h',
     'robot_footprint_model.h', 'planner_interface.h', 'teb_config.h',
     'timed_elastic_band.h', 'timed_elastic_band.hpp', 'optimal_planner.h')]
 files += [source / 'src' / (name + '.cpp') for name in (
-    'optimal_planner', 'obstacles', 'timed_elastic_band')]
+    'optimal_planner', 'obstacles', 'recovery_behaviors', 'timed_elastic_band')]
 
 
 def adapt(text):

@@ -48,6 +48,7 @@ def generate_launch_description():
         Node(package='tf2_ros', executable='static_transform_publisher',
              name='map_to_odom', arguments=['--frame-id', 'map', '--child-frame-id', 'odom'],
              condition=IfCondition(navigation)),
+        Node(package='waypoint_manager', executable='waypoint.py', condition=enabled('mbf')),
         Node(package='mbf_simple_nav', executable='mbf_simple_nav_node',
              parameters=[str(config.with_name('mbf.yaml'))], condition=enabled('mbf')),
         *[Node(package=package, executable=name, name=name,

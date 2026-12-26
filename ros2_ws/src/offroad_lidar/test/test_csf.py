@@ -99,3 +99,49 @@ def test_mbf_inflation_matches_original_plugin(scene):
     assert legacy[30, 33] == 0
     assert expanded[30, 40] == 254 and expanded[30, 41] == 0
     assert expanded[30, 29] == 255 and local[30, 29] == 255
+
+
+def test_rolling_window_world_alignment_and_no_wrap():
+    mapper = ClothMap(CONFIG / 'emc_plugin_config_easy.yaml', 668, .15)
+    mapper.enable_window(CONFIG / 'emc_core_param.yaml')
+    mapper.memory[100, 100] = .5
+    mapper.memory[0, 0] = .5
+    mapper.move_to(np.array([.31, -.14]))
+    global_grid, local = mapper.mbf_layers()
+    assert local.shape == (200, 200) and global_grid.shape == (668, 668)
+    assert local[101, 98] == global_grid[334, 334] == 254
+    assert (local[:, -2:] == 255).all() and (local[0] == 255).all()
+    mapper.move_to(np.array([-49., 0.]))
+    assert np.isnan(mapper.memory).all()
+    mapper.memory[100, 100] = .5
+    assert mapper.mbf_layers()[0][334, 7] == 254
+    mapper.move_to(np.array([100., 0.]))
+    assert (mapper.mbf_layers()[0] == 255).all()
+
+
+@pytest.mark.parametrize('scene,extra_steps', [
+    ('easy', 0), ('medium', 0), ('hard', 0), ('easy', 50), ('medium', 50)])
+def test_rolling_noisy_slope_with_unobserved_patch(scene, extra_steps):
+    mapper = ClothMap(CONFIG / f'emc_plugin_config_{scene}.yaml', 668, .15)
+    mapper.enable_window(CONFIG / 'emc_core_param.yaml')
+    mapper.params["csf_interations"] += extra_steps  # Diagnostic only
+    rng = np.random.default_rng(42)
+    x, y = np.meshgrid(np.arange(-4., 4., .1), np.arange(-4., 4., .1))
+    seen = (x - 1.)**2 + y**2 > .7**2
+    x, y = x[seen], y[seen]
+    points = np.column_stack((x, y, -.49 + .05*x + rng.normal(0., .01, len(x))))
+    for shift in (0., .45, -.6):
+        base = np.array([shift, 0., .05*shift])
+        grid, valid = mapper.update(points, points - base, base)
+        assert valid and grid.shape == (668, 668)
+        global_map, local = mapper.mbf_layers(mapper.inflated)
+        assert global_map[334, 340] == 255 and grid[334, 340] == -1
+        assert np.count_nonzero(local != 255) > 2700
+        if not extra_steps and scene in ('easy', 'medium'):
+            # Characterize the original short fall on this slope. No physical wall.
+            assert np.any(local == 254)
+            if shift == 0.:
+                reference = global_map == 254
+            np.testing.assert_array_equal(global_map == 254, reference)
+        else:
+            assert np.all(local[local != 255] == 0)
