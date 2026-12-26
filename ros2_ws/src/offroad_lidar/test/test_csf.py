@@ -157,3 +157,23 @@ def test_slope_preserves_wall_and_unknown_cells(scene, steps, grade):
 def test_invalid_iterations(steps):
     with pytest.raises(ValueError):
         ClothMap(CONFIG / 'emc_plugin_config_easy.yaml', 668, .15, iterations=steps)
+
+
+@pytest.mark.parametrize('scene,steps', [('easy', 500), ('medium', 500), ('hard', 0)])
+@pytest.mark.parametrize('grade', [-.10, 0., .10])
+def test_local_inflation_on_wide_block(scene, steps, grade):
+    mapper = ClothMap(CONFIG / f'emc_plugin_config_{scene}.yaml', 668, .15,
+                      iterations=steps, local_passes=2)
+    mapper.enable_window(CONFIG / 'emc_core_param.yaml')
+    mapper.use_global_radius(CONFIG / 'costmap_global.yaml')
+    points = scan(grade)
+    points[(abs(points[:, 0] - 2.) < .9) & (abs(points[:, 1]) < .66), 2] += .5
+    mapper.update(points, points, np.zeros(3))
+    expanded, local = mapper.mbf_layers(mapper.inflated)
+    residual = mapper.memory + mapper.offset
+    expected = original_inflation(residual, dict(mapper.options, iterations=2))
+    np.testing.assert_array_equal(local, mbf_costs(expected))
+    assert local[100, 113] == expanded[334, 347] == 254
+    assert local[100, 106] == 255 and local[100, 90] == 0
+    assert mapper.options['iterations'] == 5
+    assert np.count_nonzero(expanded == 254) > np.count_nonzero(local == 254)

@@ -42,7 +42,7 @@ def occupancy(layer):
 
 
 class ClothMap:
-    def __init__(self, path, size, resolution, *, iterations=0):
+    def __init__(self, path, size, resolution, *, iterations=0, local_passes=0):
         profile = yaml.safe_load(Path(path).read_text())
         self.params = profile['csf_segmentation_gpu']
         if type(iterations) is not int or not 0 <= iterations <= 1000:
@@ -51,6 +51,9 @@ class ClothMap:
             # Original parameter spelling in pointcloud_csf_segmentation_gpu.py.
             self.params['csf_interations'] = iterations
         self.options = profile['csf_inflated']['extra_params']
+        if type(local_passes) is not int or local_passes not in (0, 1, 2):
+            raise ValueError('Expected 0, 1 or 2 local CSF inflation passes')
+        self.local_passes = local_passes
         self.offset = profile['csf_from_pcl2']['extra_params']['safe_all']
         self.resolution = resolution
         if self.params['csf_cloth_resolution'] != resolution:
@@ -108,6 +111,8 @@ class ClothMap:
         local = self.memory + self.offset
         if inflated is None:
             inflated = inflate(local, self.options)
+        if self.local_passes:
+            local = inflate(local, dict(self.options, iterations=self.local_passes))
         return self.project_global(mbf_costs(inflated), 255), mbf_costs(local)
 
     def local_grid(self):

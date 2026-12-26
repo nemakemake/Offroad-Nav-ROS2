@@ -153,6 +153,9 @@ class Terrain(Node):
         backend = self.declare_parameter('backend', 'nav2').value
         inflation = self.declare_parameter('mbf_inflation', 'costmap').value
         iterations = self.declare_parameter('csf_iterations', 0).value
+        passes = self.declare_parameter('mbf_local_passes', 0).value
+        if passes and (backend != 'mbf' or scene == 'baseline'):
+            raise ValueError('Local CSF inflation requires MBF and a CSF scene')
         if scene == 'baseline' and iterations:
             raise ValueError('baseline does not use CSF')
         self.cloth = None
@@ -161,7 +164,7 @@ class Terrain(Node):
             if scene not in ('easy', 'medium', 'hard'):
                 raise ValueError(f'Unsupported scene: {scene}')
             self.cloth = ClothMap(config / f'emc_plugin_config_{scene}.yaml',
-                                  self.surface.size, self.surface.resolution, iterations=iterations)
+                                  self.surface.size, self.surface.resolution, iterations=iterations, local_passes=passes)
             if backend == 'mbf':
                 self.cloth.enable_window(config / 'emc_core_param.yaml')
             if backend == 'mbf' and inflation == 'costmap':

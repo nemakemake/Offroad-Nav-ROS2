@@ -136,7 +136,8 @@ def main():
     position = 0.
     lateral = yaw = distance = 0.
     clearance = math.inf
-    wall_x = 3. if detour else 2.
+    width = float(sys.argv[sys.argv.index('--block-width') + 1]) if '--block-width' in sys.argv else 0.
+    wall_x = 4. if width else 3. if detour else 2.
     if obstacle or detour:
         offset = float(sys.argv[sys.argv.index('--wall-offset') + 1]) if '--wall-offset' in sys.argv else 0.
         wall = np.array([[wall_x, y + offset, .5 - .48874] for y in np.arange(-.65, .66, .05)])
@@ -148,6 +149,13 @@ def main():
         elif course == 'pair':
             wall = np.vstack((wall + [-.45, .2, 0.], wall + [.45, .2, 0.]))
         wall[:, 2] += grade * wall[:, 0]
+        if width:
+            center = np.array([wall_x, offset])
+            half = np.array([width / 2, .65])
+            inside = (np.abs(points[:, :2] - center) <= half).all(axis=1)
+            wall = points[inside].copy()
+            wall[:, 2] += .5
+            points = points[~inside]
         rest_wall = wall.copy()
     waypoint_gap = math.inf
     if mbf:
@@ -185,7 +193,7 @@ def main():
         goal = NavigateToPose.Goal()
         target = goal.pose
     target.header.frame_id = 'odom'
-    target.pose.position.x = 6. if detour else (4. if obstacle or route or cancel or course == 'stuck' else 2.)
+    target.pose.position.x = 8. if width else 6. if detour else (4. if obstacle or route or cancel or course == 'stuck' else 2.)
     target.pose.orientation.w = 1.
     if course == 'long':
         target.pose.position.x = 34.
@@ -223,7 +231,16 @@ def main():
                 wall[:, 1] = rest_wall[:, 1] + .35 * math.sin((now - start) * rate)
             local = (wall - [position, lateral, 0.]) @ rotation
             gaps = np.maximum(np.abs(local[:, :2]) - [.95, .6], 0.)
-            clearance = min(clearance, np.linalg.norm(gaps, axis=1).min())
+            if width:
+                # Separating axes of the two rectangles. Largest projected gap
+                # is a conservative lower bound on their Euclidean separation.
+                axes = np.vstack((np.eye(2), rotation[:2, :2].T))
+                delta = center - [position, lateral]
+                separation = (np.abs(axes @ delta) - np.abs(axes) @ half
+                              - np.abs(axes @ rotation[:2, :2]) @ [.95, .6])
+                clearance = min(clearance, separation.max())
+            else:
+                clearance = min(clearance, np.linalg.norm(gaps, axis=1).min())
             if clearance <= 0:
                 # Let MBF finish its action before the fixture shuts down ROS.
                 if result and not result.done():

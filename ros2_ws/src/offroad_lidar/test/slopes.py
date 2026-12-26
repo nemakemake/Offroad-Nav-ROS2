@@ -27,8 +27,8 @@ def scan(grade, wall=False, seed=42):
     return points
 
 
-def evaluate(scene, steps, grade, wall, width=0., seed=42):
-    mapper = ClothMap(CONFIG / f'emc_plugin_config_{scene}.yaml', 668, .15, iterations=steps)
+def evaluate(scene, steps, grade, wall, width=0., seed=42, passes=0):
+    mapper = ClothMap(CONFIG / f'emc_plugin_config_{scene}.yaml', 668, .15, iterations=steps, local_passes=passes)
     mapper.enable_window(CONFIG / 'emc_core_param.yaml')
     mapper.use_global_radius(CONFIG / 'costmap_global.yaml')
     points = scan(grade, wall, seed)
@@ -47,6 +47,7 @@ def evaluate(scene, steps, grade, wall, width=0., seed=42):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--widths', action='store_true')
+    parser.add_argument('--mbf-local-passes', type=int, default=0, choices=(0, 1, 2))
     args = parser.parse_args()
     writer = csv.writer(sys.stdout)
     if args.widths:
@@ -57,7 +58,7 @@ if __name__ == '__main__':
                 for width in (.15, .45, .9, 1.8):
                     for seed in (42, 43, 44):
                         writer.writerow([scene, steps, grade, width, seed,
-                                         *evaluate(scene, steps, grade / 100., False, width, seed)])
+                                         *evaluate(scene, steps, grade / 100., False, width, seed, args.mbf_local_passes)])
         sys.exit(0)
     writer.writerow(['scene', 'override', 'grade_percent', 'wall', 'observed', 'local_lethal',
                      'global_lethal', 'wall_center_cost', 'global_center', 'ms'])
@@ -66,4 +67,4 @@ if __name__ == '__main__':
             for grade in (0, 5, -5, 10, -10, 15, -15):
                 for wall in (False, True):
                     writer.writerow([scene, steps, grade, int(wall),
-                                     *evaluate(scene, steps, grade / 100., wall)])
+                                     *evaluate(scene, steps, grade / 100., wall, passes=args.mbf_local_passes)])

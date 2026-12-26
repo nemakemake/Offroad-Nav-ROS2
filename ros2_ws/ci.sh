@@ -17,3 +17,5 @@ python3 src/offroad_lidar/test/recovery.py --domain 88
 python3 "$runner" --domain 89 --course stuck
 python3 "$runner" --domain 90 --detour --grade 5 --csf-iterations 500
 python3 "$runner" --domain 91 --detour --grade -10 --scene medium --csf-iterations 500
+python3 "$runner" --domain 92 --detour --block-width 1.8 --grade 10 --csf-iterations 500 --mbf-local-passes 2
+python3 "$runner" --domain 93 --detour --block-width 1.8 --grade -10 --scene medium --csf-iterations 500 --mbf-local-passes 2

@@ -126,9 +126,22 @@ The launch argument `csf_iterations:=0` keeps the YAML value. Values 1–1000 ov
 
 Keep 500 experimental. On wider raised blocks the cloth can settle on the top surface. In 24 of 36 block trials per easy and medium profile at 500 steps, the local center was free even though the inflated global center was lethal. Global inflation can mask this local error. The fixture varies height and horizontal position without modeling chassis pitch, traction or RTX returns.
 
+### Wide obstacles on ramps
+
+The original local costmap reads the uninflated CSF residual. On a raised flat surface the cloth can settle onto the top, leaving a small residual in the middle. To test a different input to MBF, use `backend:=mbf mbf_local_passes:=2 csf_iterations:=500` for easy or medium. For hard omit the iteration override. The default `mbf_local_passes:=0` preserves the original local layer.
+
+The optional setting applies the existing [inflation plugin](../nav_stack/src/Barakuda/elevation_mapping_cupy/elevation_mapping_cupy/script/elevation_mapping_cupy/plugins/inflation.py) logic to a copy of the local residual before conversion to MBF costs. Global inflation, unknown cells and the stored residual stay unchanged. One pass expands detected cells by 0.30 m along each axis and two by 0.60 m. In 108 synthetic block cases with the above iteration settings, one pass missed the center 49 times and two passes covered all centers. This compensates for gaps near detected edges. It cannot recover an obstacle without detected edges and may narrow traversable gaps.
+
+```bash
+python3 src/offroad_lidar/test/slopes.py --widths --mbf-local-passes 2 > blocks.csv
+python3 src/offroad_lidar/test/run_smoke.py --domain 92 --detour --block-width 1.8 --grade 10 --csf-iterations 500 --mbf-local-passes 2
+```
+
+The moving fixture raises ground samples by 0.5 m within a 1.3 m span across the path. Block width is measured along x. The robot drives from x=0 to x=8 m. At each sampled pose the test checks the rectangular body against the entire block using separating axes. The reported clearance is a lower bound at those samples.
+
 ### Reproducing CPU checks
 
-Run `./ci.sh` after building in a sourced Jazzy environment with domains 81–91 free. To build the optional CPU image from the repository root, run `docker build -f ros2_ws/Dockerfile -t offroad-jazzy .` then `docker run --rm offroad-jazzy ./ci.sh`. The default image command starts MBF without a simulator.
+Run `./ci.sh` after building in a sourced Jazzy environment with domains 81–93 free. To build the optional CPU image from the repository root, run `docker build -f ros2_ws/Dockerfile -t offroad-jazzy .` then `docker run --rm offroad-jazzy ./ci.sh`. The default image command starts MBF without a simulator.
 
 To generate a terrain mesh separately, install `usd-core==26.11`, `perlin-noise==1.14` and NumPy in a Python environment. Run `python3 ../scripts/terrain_cpu.py /tmp/terrain.usda` from ros2_ws with a new output path. The script calls the bundled terrain generator, writes a Z-up collision mesh in meters and checks the saved geometry. Physics and RTX sensor behavior require Isaac Sim.
 
