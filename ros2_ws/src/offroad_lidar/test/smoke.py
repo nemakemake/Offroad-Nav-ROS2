@@ -156,6 +156,8 @@ def main():
             wall = points[inside].copy()
             wall[:, 2] += .5
             points = points[~inside]
+        if '--isolated' in sys.argv:
+            points = points[(abs(points[:, 0] - wall_x) > .5) | (abs(points[:, 1] - offset) > 1.)]
         rest_wall = wall.copy()
     waypoint_gap = math.inf
     if mbf:

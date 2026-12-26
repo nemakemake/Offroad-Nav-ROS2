@@ -3,7 +3,7 @@ import math
 from pathlib import Path
 
 import numpy as np
-from scipy.ndimage import binary_dilation
+from scipy.ndimage import binary_dilation, minimum_filter
 import yaml
 
 from offroad_cloth import simulate
@@ -42,8 +42,9 @@ def occupancy(layer):
 
 
 class ClothMap:
-    def __init__(self, path, size, resolution, *, iterations=0, local_passes=0):
+    def __init__(self, path, size, resolution, *, iterations=0, local_passes=0, fill_gaps=False):
         profile = yaml.safe_load(Path(path).read_text())
+        self.gap_filter = profile['min_filter']['extra_params'] if fill_gaps else None
         self.params = profile['csf_segmentation_gpu']
         if type(iterations) is not int or not 0 <= iterations <= 1000:
             raise ValueError('csf_iterations must be an integer from 0 to 1000')
@@ -125,7 +126,9 @@ class ClothMap:
         center = getattr(self, 'center', 0)
         local = (xyz - base).astype(np.float32)
         extent = self.params['lenght_view']
-        valid = np.isfinite(local).all(axis=1)
+        # pointcloud_csf_base_layer.py kernel uses OR: only (0,0,0)
+        # is a placeholder. Apply the same validity mask to both layers.
+        valid = np.isfinite(local).all(axis=1) & np.isfinite(raw).all(axis=1) & (raw != 0).any(axis=1)
         cloth_mask = valid & (np.abs(local) < [extent, extent, 1.7]).all(axis=1)
         points = local[cloth_mask]
         if len(points) < 100:
@@ -140,12 +143,21 @@ class ClothMap:
         np.minimum.at(highest, (y, x), -points[:, 2])
         occupied = np.isfinite(highest)
         highest[occupied] *= -1
+        if self.gap_filter:
+            # Port plugins/min_filter.py on the simulation grid only. Keep the
+            # original measured cell mask for output and use snapshot passes.
+            radius = self.gap_filter['dilation_size']
+            for _ in range(self.gap_filter['iteration_n']):
+                if np.isfinite(highest).all():
+                    break
+                low = minimum_filter(highest, 2 * radius + 1, mode='constant', cval=np.inf)
+                highest[~occupied] = low[~occupied]
         cloth = simulate(highest, points[:, 2].min(), self.params['csf_time_step'],
                          self.params['csf_rigidness'], self.params['csf_interations'],
                          self.params['csf_bSloopSmooth'])
 
         # pointcloud_csf_base_layer.py takes the highest return in a 20 m square.
-        mask = valid & (raw != 0).all(axis=1) & (np.abs(local) < [10., 10., 2.]).all(axis=1)
+        mask = valid & (np.abs(local) < [10., 10., 2.]).all(axis=1)
         bins = np.floor(xyz[mask, :2] / self.resolution + self.size / 2).astype(int) - center
         inside = ((bins >= 0) & (bins < self.size)).all(axis=1)
         bx, by = bins[inside].T
@@ -161,7 +173,7 @@ class ClothMap:
         rows, cols = rows[overlap], cols[overlap]
         local_cost = np.full_like(self.memory, np.nan)
         surface = cloth[rows - oy, cols - ox]
-        local_cost[rows, cols] = np.where(surface == 0, np.nan, top[rows, cols] - surface)
+        local_cost[rows, cols] = top[rows, cols] - surface
         known = np.isfinite(local_cost)
         boundary = known & binary_dilation(~known)
         local_cost[boundary] = np.fmax(local_cost[boundary], self.memory[boundary])

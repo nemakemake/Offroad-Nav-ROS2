@@ -139,9 +139,23 @@ python3 src/offroad_lidar/test/run_smoke.py --domain 92 --detour --block-width 1
 
 The moving fixture raises ground samples by 0.5 m within a 1.3 m span across the path. Block width is measured along x. The robot drives from x=0 to x=8 m. At each sampled pose the test checks the rectangular body against the entire block using separating axes. The reported clearance is a lower bound at those samples.
 
+### Completely missed returns
+
+Run these checks in the sourced workspace. The first two count lethal cells on the target before inflation. The final run removes ground samples around a wall and tests the resulting detour.
+
+```bash
+python3 src/offroad_lidar/test/misses.py
+python3 src/offroad_lidar/test/misses.py --fill-gaps
+python3 src/offroad_lidar/test/run_smoke.py --domain 94 --detour --isolated --csf-fill-gaps --grade 10 --csf-iterations 500
+```
+
+The Barakuda preprocessing mask rejects any zero coordinate, while the pointcloud_csf_base_layer kernel uses OR. This port uses the kernel rule for both grids. A finite return on a sensor axis or in its horizontal plane is valid. The all-zero placeholder is rejected. Computed cloth height zero is a valid height.
+
+For sparse returns separated from the ground, use `csf_fill_gaps:=true` at launch. This opt-in adaptation applies the original [MinFilter](../nav_stack/src/Barakuda/elevation_mapping_cupy/elevation_mapping_cupy/script/elevation_mapping_cupy/plugins/min_filter.py) neighborhood and iteration settings to missing cloth inputs using synchronous CPU passes. The unobserved cells themselves remain unknown on a fresh output map. This can change the surface near holes and needs validation on real scans. It cannot detect an object with no returns. The minimum cloud size, crop and 0.30 m lethal residual threshold remain unchanged. The 0.20 m control is below this threshold.
+
 ### Reproducing CPU checks
 
-Run `./ci.sh` after building in a sourced Jazzy environment with domains 81–93 free. To build the optional CPU image from the repository root, run `docker build -f ros2_ws/Dockerfile -t offroad-jazzy .` then `docker run --rm offroad-jazzy ./ci.sh`. The default image command starts MBF without a simulator.
+Run `./ci.sh` after building in a sourced Jazzy environment with domains 81–94 free. To build the optional CPU image from the repository root, run `docker build -f ros2_ws/Dockerfile -t offroad-jazzy .` then `docker run --rm offroad-jazzy ./ci.sh`. The default image command starts MBF without a simulator.
 
 To generate a terrain mesh separately, install `usd-core==26.11`, `perlin-noise==1.14` and NumPy in a Python environment. Run `python3 ../scripts/terrain_cpu.py /tmp/terrain.usda` from ros2_ws with a new output path. The script calls the bundled terrain generator, writes a Z-up collision mesh in meters and checks the saved geometry. Physics and RTX sensor behavior require Isaac Sim.
 

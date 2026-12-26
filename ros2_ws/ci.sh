@@ -19,3 +19,4 @@ python3 "$runner" --domain 90 --detour --grade 5 --csf-iterations 500
 python3 "$runner" --domain 91 --detour --grade -10 --scene medium --csf-iterations 500
 python3 "$runner" --domain 92 --detour --block-width 1.8 --grade 10 --csf-iterations 500 --mbf-local-passes 2
 python3 "$runner" --domain 93 --detour --block-width 1.8 --grade -10 --scene medium --csf-iterations 500 --mbf-local-passes 2
+python3 "$runner" --domain 94 --detour --isolated --csf-fill-gaps --grade 10 --csf-iterations 500

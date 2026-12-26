@@ -177,3 +177,27 @@ def test_local_inflation_on_wide_block(scene, steps, grade):
     assert local[100, 106] == 255 and local[100, 90] == 0
     assert mapper.options['iterations'] == 5
     assert np.count_nonzero(expanded == 254) > np.count_nonzero(local == 254)
+
+
+@pytest.mark.parametrize('scene', ['easy', 'medium', 'hard'])
+@pytest.mark.parametrize('grade', [-.10, 0., .10])
+def test_complete_misses_before_inflation(scene, grade):
+    from misses import measure
+    for case in ('wall', 'axis', 'level', 'zero_surface', 'isolated'):
+        count, lethal, unknown, total = measure(scene, case, grade, fill_gaps=True)
+        assert count == lethal == total and not unknown, case
+    assert measure(scene, 'low', grade, fill_gaps=True)[3] == 0
+
+
+@pytest.mark.parametrize('grade', [-.10, 0., .10])
+def test_gap_filter_does_not_publish_unmeasured_ground(grade):
+    mapper = ClothMap(CONFIG / 'emc_plugin_config_easy.yaml', 200, .15,
+                      iterations=500, fill_gaps=True)
+    cloud = scan(grade)
+    raw = cloud - [0., 0., 1.]
+    # Invalid sensor placeholders must not appear as elevated returns after TF.
+    cloud = np.vstack((cloud, [1., 0., 1.], [1., 0., 1.]))
+    raw = np.vstack((raw, np.zeros(3), [0., np.nan, 0.]))
+    _, valid = mapper.update(cloud, raw, np.zeros(3))
+    _, local = mapper.mbf_layers()
+    assert valid and local[100, 106] == 255 and not (local == 254).any()

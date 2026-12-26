@@ -27,6 +27,8 @@ def main():
     parser.add_argument('--scene', choices=['baseline', 'easy', 'medium', 'hard'], default='easy')
     parser.add_argument('--block-width', type=float, choices=(.15, .45, .9, 1.8))
     parser.add_argument('--mbf-local-passes', type=int, default=0, choices=(0, 1, 2))
+    parser.add_argument('--csf-fill-gaps', action='store_true')
+    parser.add_argument('--isolated', action='store_true')
     parser.add_argument('--grade', type=int, default=0, choices=(-15, -10, -5, 0, 5, 10, 15))
     parser.add_argument('--csf-iterations', type=int, default=0)
     parser.add_argument('--record', type=Path)
@@ -38,6 +40,10 @@ def main():
         parser.error('This test requires MBF')
     if not 0 <= args.csf_iterations <= 1000 or (args.csf_iterations and args.scene == 'baseline'):
         parser.error('Invalid CSF iteration setting for this scene')
+    if args.isolated and (not args.detour or args.block_width):
+        parser.error('--isolated requires --detour without --block-width')
+    if args.csf_fill_gaps and args.scene == 'baseline':
+        parser.error('baseline does not use CSF')
     if args.block_width and not args.detour:
         parser.error('--block-width requires --detour')
     if args.mbf_local_passes and (args.backend != 'mbf' or args.scene == 'baseline'):
@@ -62,9 +68,10 @@ def main():
         processes.append(subprocess.Popen([
             'ros2', 'launch', 'offroad_lidar', 'lidar.launch.py', f'scene:={args.scene}', f'backend:={args.backend}',
             f'mbf_local_passes:={args.mbf_local_passes}',
+            f'csf_fill_gaps:={str(args.csf_fill_gaps).lower()}',
             f'csf_iterations:={args.csf_iterations}',
             f'mbf_inflation:={args.mbf_inflation}', f'rviz:={str(args.rviz).lower()}']))
-        flags = [f'--{key}' for key in ('inputs', 'obstacle', 'waypoints', 'cancel', 'detour', 'route', 'dome', 'freeze', 'trace') if getattr(args, key)]
+        flags = [f'--{key}' for key in ('isolated', 'inputs', 'obstacle', 'waypoints', 'cancel', 'detour', 'route', 'dome', 'freeze', 'trace') if getattr(args, key)]
         flags.extend(['--rate', str(args.rate)])
         flags.extend(['--wall-offset', str(args.wall_offset)])
         flags.extend(['--grade', str(args.grade)])
