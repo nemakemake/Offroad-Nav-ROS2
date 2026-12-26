@@ -9,6 +9,7 @@ import pytest
 
 from csf import ClothMap, inflate, mbf_costs, occupancy
 from offroad_cloth import simulate
+from slopes import evaluate, scan
 
 
 BARAKUDA = Path(__file__).resolve().parents[4] / 'nav_stack/src/Barakuda'
@@ -119,17 +120,12 @@ def test_rolling_window_world_alignment_and_no_wrap():
     assert (mapper.mbf_layers()[0] == 255).all()
 
 
-@pytest.mark.parametrize('scene,extra_steps', [
-    ('easy', 0), ('medium', 0), ('hard', 0), ('easy', 50), ('medium', 50)])
-def test_rolling_noisy_slope_with_unobserved_patch(scene, extra_steps):
-    mapper = ClothMap(CONFIG / f'emc_plugin_config_{scene}.yaml', 668, .15)
+@pytest.mark.parametrize('scene,steps', [
+    ('easy', 0), ('medium', 0), ('hard', 0), ('easy', 150), ('medium', 150)])
+def test_rolling_noisy_slope_with_unobserved_patch(scene, steps):
+    mapper = ClothMap(CONFIG / f'emc_plugin_config_{scene}.yaml', 668, .15, iterations=steps)
     mapper.enable_window(CONFIG / 'emc_core_param.yaml')
-    mapper.params["csf_interations"] += extra_steps  # Diagnostic only
-    rng = np.random.default_rng(42)
-    x, y = np.meshgrid(np.arange(-4., 4., .1), np.arange(-4., 4., .1))
-    seen = (x - 1.)**2 + y**2 > .7**2
-    x, y = x[seen], y[seen]
-    points = np.column_stack((x, y, -.49 + .05*x + rng.normal(0., .01, len(x))))
+    points = scan(.05)
     for shift in (0., .45, -.6):
         base = np.array([shift, 0., .05*shift])
         grid, valid = mapper.update(points, points - base, base)
@@ -137,7 +133,7 @@ def test_rolling_noisy_slope_with_unobserved_patch(scene, extra_steps):
         global_map, local = mapper.mbf_layers(mapper.inflated)
         assert global_map[334, 340] == 255 and grid[334, 340] == -1
         assert np.count_nonzero(local != 255) > 2700
-        if not extra_steps and scene in ('easy', 'medium'):
+        if not steps and scene in ('easy', 'medium'):
             # Characterize the original short fall on this slope. No physical wall.
             assert np.any(local == 254)
             if shift == 0.:
@@ -145,3 +141,19 @@ def test_rolling_noisy_slope_with_unobserved_patch(scene, extra_steps):
             np.testing.assert_array_equal(global_map == 254, reference)
         else:
             assert np.all(local[local != 255] == 0)
+
+
+@pytest.mark.parametrize('scene,steps', [('easy', 500), ('medium', 500), ('hard', 0)])
+@pytest.mark.parametrize('grade', [-.15, -.10, -.05, 0., .05, .10, .15])
+def test_slope_preserves_wall_and_unknown_cells(scene, steps, grade):
+    count, lethal, inflated, center, global_center, _ = evaluate(scene, steps, grade, False)
+    assert count > 2700 and lethal == inflated == center == global_center == 0
+    observed, lethal, inflated, center, global_center, _ = evaluate(scene, steps, grade, True)
+    assert observed == count and center == global_center == 254
+    assert 0 < lethal < inflated < observed
+
+
+@pytest.mark.parametrize('steps', [-1, 1001, 1.5, True])
+def test_invalid_iterations(steps):
+    with pytest.raises(ValueError):
+        ClothMap(CONFIG / 'emc_plugin_config_easy.yaml', 668, .15, iterations=steps)

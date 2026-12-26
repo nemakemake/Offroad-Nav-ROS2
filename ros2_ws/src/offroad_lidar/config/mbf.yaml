@@ -16,6 +16,14 @@ mbf_simple_server:
     controller_frequency: 12.0
     controller_patience: 2.0
     controller_max_retries: 4
-    recovery_enabled: false
+    # Noetic add_mbf_abstract_nav_params defaults. The original lidarsimtuned
+    # recovery_behaviors list is empty. Leave the string array undeclared here.
+    recovery_enabled: true
+    recovery_patience: 15.0
+    oscillation_timeout: 0.0
+    oscillation_distance: 0.5
+    force_stop_on_retry: true
+    dist_tolerance: 1.5
+    angle_tolerance: 1.0
     # Stop on action cancellation even when the plugin delegates to MBF.
     force_stop_on_cancel: true

@@ -16,7 +16,7 @@ def main():
     modes.add_argument('--dome', action='store_true')
     modes.add_argument('--cancel', action='store_true')
     modes.add_argument('--waypoints', action='store_true')
-    modes.add_argument('--course', choices=['corridor', 'pair', 'moving', 'long', 'blocked'])
+    modes.add_argument('--course', choices=['corridor', 'pair', 'moving', 'long', 'stuck', 'blocked'])
     modes.add_argument('--cancel-route', action='store_true')
     modes.add_argument('--route', action='store_true')
     parser.add_argument('--freeze', action='store_true')
@@ -25,13 +25,19 @@ def main():
     parser.add_argument('--trace', action='store_true')
     parser.add_argument('--rviz', action='store_true')
     parser.add_argument('--scene', choices=['baseline', 'easy', 'medium', 'hard'], default='easy')
+    parser.add_argument('--grade', type=int, default=0, choices=(-15, -10, -5, 0, 5, 10, 15))
+    parser.add_argument('--csf-iterations', type=int, default=0)
     parser.add_argument('--record', type=Path)
     parser.add_argument('--backend', choices=['nav2', 'mbf'], default='mbf')
     parser.add_argument('--mbf-inflation', choices=['costmap', 'legacy'], default='costmap')
     parser.add_argument('--domain', required=True, type=int)
     args = parser.parse_args()
-    if (args.inputs or args.cancel_route or args.course in ('blocked', 'long')) and args.backend != 'mbf':
+    if (args.inputs or args.cancel_route or args.course in ('blocked', 'long', 'stuck')) and args.backend != 'mbf':
         parser.error('This test requires MBF')
+    if not 0 <= args.csf_iterations <= 1000 or (args.csf_iterations and args.scene == 'baseline'):
+        parser.error('Invalid CSF iteration setting for this scene')
+    if args.grade and (args.dome or args.course or args.scene == 'baseline'):
+        parser.error('--grade requires a CSF scene and a fixed synthetic plane')
     if args.waypoints and args.backend != 'mbf':
         parser.error('--waypoints requires MBF')
     if args.wall_offset and (not args.detour or not abs(args.wall_offset) < .65):
@@ -49,10 +55,12 @@ def main():
                 '/clock', '/tf', '/tf_static', '/ouster/points', '/imu/odometry']))
         processes.append(subprocess.Popen([
             'ros2', 'launch', 'offroad_lidar', 'lidar.launch.py', f'scene:={args.scene}', f'backend:={args.backend}',
+            f'csf_iterations:={args.csf_iterations}',
             f'mbf_inflation:={args.mbf_inflation}', f'rviz:={str(args.rviz).lower()}']))
         flags = [f'--{key}' for key in ('inputs', 'obstacle', 'waypoints', 'cancel', 'detour', 'route', 'dome', 'freeze', 'trace') if getattr(args, key)]
         flags.extend(['--rate', str(args.rate)])
         flags.extend(['--wall-offset', str(args.wall_offset)])
+        flags.extend(['--grade', str(args.grade)])
         if args.course:
             flags.extend(['--course', args.course])
         if args.cancel_route:

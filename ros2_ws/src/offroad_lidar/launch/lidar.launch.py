@@ -27,6 +27,7 @@ def generate_launch_description():
         'backend': backend,
         'mbf_inflation': LaunchConfiguration('mbf_inflation'),
         'scene': scene,
+        'csf_iterations': ParameterValue(LaunchConfiguration('csf_iterations'), value_type=int),
         'navigation': ParameterValue(navigation, value_type=bool),
     }
     planner_options = {
@@ -39,6 +40,8 @@ def generate_launch_description():
                               choices=['baseline', 'easy', 'medium', 'hard']),
         DeclareLaunchArgument('backend', default_value='nav2', choices=['mbf', 'nav2']),
         DeclareLaunchArgument('mbf_inflation', default_value='costmap', choices=['costmap', 'legacy']),
+        DeclareLaunchArgument('csf_iterations', default_value='0',
+                              description='0 uses the original scene setting, 1..1000 overrides CSF steps'),
         DeclareLaunchArgument('navigation', default_value='true'),
         DeclareLaunchArgument('rviz', default_value='false'),
         SetParameter(name='use_sim_time', value=ParameterValue(

@@ -42,9 +42,14 @@ def occupancy(layer):
 
 
 class ClothMap:
-    def __init__(self, path, size, resolution):
+    def __init__(self, path, size, resolution, *, iterations=0):
         profile = yaml.safe_load(Path(path).read_text())
         self.params = profile['csf_segmentation_gpu']
+        if type(iterations) is not int or not 0 <= iterations <= 1000:
+            raise ValueError('csf_iterations must be an integer from 0 to 1000')
+        if iterations:
+            # Original parameter spelling in pointcloud_csf_segmentation_gpu.py.
+            self.params['csf_interations'] = iterations
         self.options = profile['csf_inflated']['extra_params']
         self.offset = profile['csf_from_pcl2']['extra_params']['safe_all']
         self.resolution = resolution

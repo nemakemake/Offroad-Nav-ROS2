@@ -120,7 +120,11 @@ struct Controller::Impl {
       if (i > 0) length += distance_points2d(path[i-1].pose.position, path[i].pose.position);
       ++i;
     }
-    if (local.empty()) return local;
+    // transformGlobalPlan injects the final goal if no sample was selected.
+    if (local.empty()) {
+      local.push_back(path.back());
+      i = path.size();
+    }
     via.clear();
     if (tr.global_plan_viapoint_sep > 0) {
       size_t previous = 0;

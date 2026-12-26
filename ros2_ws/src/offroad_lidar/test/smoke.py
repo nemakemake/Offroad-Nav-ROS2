@@ -61,6 +61,7 @@ def main():
     odom = node.create_publisher(Odometry, '/imu/odometry', 5)
     lidar = node.create_publisher(PointCloud2, '/ouster/points', 5)
     course = sys.argv[sys.argv.index('--course') + 1] if '--course' in sys.argv else ''
+    grade = float(sys.argv[sys.argv.index('--grade') + 1]) / 100. if '--grade' in sys.argv else 0.
     obstacle = '--obstacle' in sys.argv or course == 'blocked'
     detour = '--detour' in sys.argv or course in ('corridor', 'pair', 'moving')
     waypoints = '--waypoints' in sys.argv
@@ -93,7 +94,7 @@ def main():
         node.create_subscription(Path, '/teb_trajectory', lambda p: trajectories.append(len(p.poses)), 10)
         action = GetPath if obstacle else MoveBase
         name = 'get_path' if obstacle else 'move_base'
-        if cancel:
+        if cancel or course == 'stuck':
             action, name = ExePath, 'exe_path'
         if waypoints:
             from waypoint_manager.action import Waypoint
@@ -122,6 +123,8 @@ def main():
     ground = np.arange(-5., 9., .10)
     x, y = np.meshgrid(ground, ground)
     points = np.column_stack((x.ravel(), y.ravel(), np.full(x.size, -.48874)))
+    if grade:
+        points[:, 2] += grade * points[:, 0] + np.random.default_rng(42).normal(0., .01, len(points))
     sensor = TransformStamped()
     sensor.child_frame_id = 'os_sensor'
     sensor.transform.translation.z = 1.
@@ -144,6 +147,7 @@ def main():
             wall[:, 0] = 4.
         elif course == 'pair':
             wall = np.vstack((wall + [-.45, .2, 0.], wall + [.45, .2, 0.]))
+        wall[:, 2] += grade * wall[:, 0]
         rest_wall = wall.copy()
     waypoint_gap = math.inf
     if mbf:
@@ -155,7 +159,7 @@ def main():
                 target.pose.position.x, target.pose.position.y = px, py
                 target.pose.orientation.w = 1.
                 goal.path.poses.append(target)
-        elif cancel:
+        elif cancel or course == 'stuck':
             goal.path.header.frame_id = 'odom'
             for i in range(41):
                 target = PoseStamped()
@@ -181,7 +185,7 @@ def main():
         goal = NavigateToPose.Goal()
         target = goal.pose
     target.header.frame_id = 'odom'
-    target.pose.position.x = 6. if detour else (4. if obstacle or route or cancel else 2.)
+    target.pose.position.x = 6. if detour else (4. if obstacle or route or cancel or course == 'stuck' else 2.)
     target.pose.orientation.w = 1.
     if course == 'long':
         target.pose.position.x = 34.
@@ -198,7 +202,7 @@ def main():
         for boundary, new_command in pending + [(now, None)]:
             dt = (boundary - previous) * rate
             turn = active.angular.z * dt
-            travel = active.linear.x * dt
+            travel = 0. if course == 'stuck' else active.linear.x * dt
             position += travel * math.cos(yaw + turn / 2)
             lateral += travel * math.sin(yaw + turn / 2)
             distance += abs(travel)
@@ -252,6 +256,7 @@ def main():
         base.child_frame_id = 'base_link'
         base.transform.translation.x = position
         base.transform.translation.y = lateral
+        base.transform.translation.z = position * grade
         base.transform.rotation.z = math.sin(yaw / 2)
         base.transform.rotation.w = math.cos(yaw / 2)
         sensor.header.stamp = stamp
@@ -262,8 +267,9 @@ def main():
         msg.child_frame_id = 'base_link'
         msg.pose.pose.position.x = position
         msg.pose.pose.position.y = lateral
+        msg.pose.pose.position.z = position * grade
         msg.pose.pose.orientation = base.transform.rotation
-        if commands:
+        if commands and course != 'stuck':
             msg.twist.twist = commands[-1]
         odom.publish(msg)
         sensor.header.frame_id = 'os_sensor'
@@ -271,7 +277,7 @@ def main():
         if course == 'long':
             # Keep sampling the flat plane beyond the original 30 m local window.
             observed = points + [position, lateral, 0.]
-        scan = observed if dome else (observed - [position, lateral, 1.]) @ rotation
+        scan = observed if dome else (observed - [position, lateral, 1. + position * grade]) @ rotation
         lidar.publish(create_cloud_xyz32(sensor.header, scan))
         if (request is None and client.server_is_ready() and now - start > 6
                 and (not mbf or len(ready) == 2)):
@@ -304,6 +310,16 @@ def main():
                 print('active action canceled and stopped')
                 return
             print('status', result.result().status, 'position', position, 'commands', len(commands))
+            if course == 'stuck':
+                # Action status and result arrive on separate DDS endpoints.
+                deadline = time.monotonic() + .5
+                while time.monotonic() < deadline:
+                    rclpy.spin_once(node, timeout_sec=.02)
+                print('stuck outcome', result.result().result.outcome, commands[-1])
+                assert result.result().status == 6 and result.result().result.outcome == ExePath.Result.ROBOT_STUCK
+                assert any(c.linear.x > .1 for c in commands)
+                assert commands[-1] == Twist()
+                return
             if course == 'blocked':
                 print("blocked outcome", result.result().result.outcome, result.result().result.message)
                 assert result.result().status == 6 and result.result().result.outcome in (

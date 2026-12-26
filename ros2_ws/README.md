@@ -24,6 +24,9 @@ The runner launches the stack and fixture, then shuts down both. Choose a free l
 | `--backend mbf`, `--backend nav2` | Choose the action server |
 | `--waypoints`, `--cancel-route` | Complete or cancel a two-pose Barakuda Waypoint action |
 | `--course corridor`, `pair`, `moving` | Drive between walls, around a pair of walls or around a wall moving in synthetic scans |
+| `--course stuck` | Hold odometry fixed and require a stop after ROBOT_STUCK |
+| `--grade 5`, `--grade -10` | Add a noisy ramp in percent along the odom x axis |
+| `--csf-iterations 500` | Override the cloth iteration budget for this run |
 | `--course blocked` | Verify GetPath rejects a blocked goal without commanding motion |
 | `--course long` | Drive 34 m on flat ground beyond the initial local window |
 | `--inputs` | Set a live speed limit, reject an excessive value and publish four custom obstacle types away from the path |
@@ -50,7 +53,7 @@ The Jazzy mbf_simple_nav server loads two pluginlib adapters. In the odom frame 
 
 - [port.py](src/offroad_teb/port.py) prepares the bundled [Barakuda optimizer](../nav_stack/src/Barakuda/teb_local_planner) in the CMake build directory. It adapts message types, g2o registration and the collision interface. The graph, edges, band and obstacle calculations are compiled from the checkout. The adapter loads the original single-layer polygon profile at initialization.
 - [mbf.cpp](src/offroad_teb/mbf.cpp) uses [Noetic global_planner sources](src/offroad_teb/vendor/README.md) with astar_default.yaml. In navigation.launch.xml this profile overrides the initial planner rate with 5 Hz. The controller target is 12 Hz. Timings can exceed the 83 ms cycle on a laptop.
-- [controller.cpp](src/offroad_teb/controller.cpp) implements the active differential-drive branch and the forced oscillation flag in the original wrapper. The port builds the original FailureDetector and includes horizon reduction. Marker feedback, alternative planners and full recovery parity remain unverified. The ROS 2 server handles cancellation. Server timing and recovery semantics still need comparison against recorded ROS 1 runs.
+- [controller.cpp](src/offroad_teb/controller.cpp) implements the active differential-drive branch and the forced oscillation flag in the original wrapper. The port builds the original FailureDetector and includes horizon reduction. Marker feedback and alternative planners remain unverified. The ROS 2 server handles cancellation. Server timing and recovery semantics still need comparison against recorded ROS 1 runs.
 
 ### Reproducing the TEB size regression
 
@@ -101,11 +104,31 @@ After building, run `../scripts/launch_jazzy.sh backend:=mbf rviz:=true` from ro
 - Publish `costmap_converter_msgs/msg/ObstacleArrayMsg` on `/TebLocalPlannerROS/obstacles`. The plugin transforms vertices into odom. An empty array clears the previous set. The moving-wall fixture uses lidar returns and does not measure velocity prediction.
 - Run `ros2 param set /mbf_simple_server TebLocalPlannerROS.max_vel_x 1.2` in a sourced terminal. Other live keys under the same prefix are max_vel_theta, xy_goal_tolerance, yaw_goal_tolerance, weight_obstacle, weight_viapoint, min_obstacle_dist and max_global_plan_lookahead_dist. Speed limits cannot exceed their initial profile values.
 - [MBF 1.2.1](https://github.com/naturerobots/move_base_flex/blob/cf092cb0256f695aeaa187bb25e4f9121e285503/mbf_abstract_nav/src/abstract_planner_execution.cpp#L179) treats the original planner_patience=-1 as expired. Zero disables the deadline while preserving two retries.
-- The noisy 5% slope test shows false obstacles with the original 100 iterations in easy and medium. The test also checks 150 iterations with the same input. Launch profiles are unchanged.
+### Recovery and stopping
+
+The [lidarsimtuned profile](../nav_stack/src/Barakuda/barakuda_bringup/config/lidarsimtuned/move_base.yaml) declares an empty recovery plugin list. MBF recovery is enabled as in [Noetic](https://github.com/naturerobots/move_base_flex/blob/43063b9577ea11a122f65b6067ac9c76dfee92f0/mbf_abstract_nav/src/mbf_abstract_nav/__init__.py). Expect a warning about missing recovery plugins. After two global planner retries or four failed controller retries, MBF reports the failure to the client. The controller stops on each failed attempt. No additional turning, reversing or clearing maneuver is configured. The TEB horizon guard and forced oscillation flag follow Barakuda. A contiguous path normally leaves the guard false.
+
+Run `python3 src/offroad_lidar/test/recovery.py --domain 88` on an isolated domain. The test drives the actual MBF server with synthetic costmaps, odometry and TF. It checks planner and controller failures, cancellation during retry, patience, a wall disappearing mid-action, oscillation and the next goal. It injects arrival after observing forward motion. Only this fixture temporarily shortens patience and enables the MBF oscillation timeout.
+
+In Jazzy 1.2.1 the controller can publish a nonzero command just before reporting ROBOT_STUCK. The terrain node forwards MBF commands only while ExePath is accepted or executing and the map is fresh. It sends zero when execution ends. This additional stop applies to the simulation output /cmd_vel.
+
+### Slope experiments
+
+From ros2_ws in the sourced environment run
+
+```bash
+python3 src/offroad_lidar/test/slopes.py > slopes.csv
+python3 src/offroad_lidar/test/slopes.py --widths > blocks.csv
+python3 src/offroad_lidar/test/run_smoke.py --domain 90 --detour --grade 5 --csf-iterations 500
+```
+
+The launch argument `csf_iterations:=0` keeps the YAML value. Values 1–1000 override the budget in memory, subject to the original 4 m fall limit. With time step 0.3 the 100 iterations in easy and medium allow about 0.545 m of free fall including the initial 0.5 m gap. A slope can therefore leave a large residual. On the noisy 8 m square fixture, 500 steps eliminated false lethal cells at 0, ±5, ±10 and ±15 percent while preserving the thin wall. The hard profile also passed with its original step of 0.5.
+
+Keep 500 experimental. On wider raised blocks the cloth can settle on the top surface. In 24 of 36 block trials per easy and medium profile at 500 steps, the local center was free even though the inflated global center was lethal. Global inflation can mask this local error. The fixture varies height and horizontal position without modeling chassis pitch, traction or RTX returns.
 
 ### Reproducing CPU checks
 
-Run `./ci.sh` after building in a sourced Jazzy environment with domains 81–87 free. To build the optional CPU image from the repository root, run `docker build -f ros2_ws/Dockerfile -t offroad-jazzy .` then `docker run --rm offroad-jazzy ./ci.sh`. The default image command starts MBF without a simulator.
+Run `./ci.sh` after building in a sourced Jazzy environment with domains 81–91 free. To build the optional CPU image from the repository root, run `docker build -f ros2_ws/Dockerfile -t offroad-jazzy .` then `docker run --rm offroad-jazzy ./ci.sh`. The default image command starts MBF without a simulator.
 
 To generate a terrain mesh separately, install `usd-core==26.11`, `perlin-noise==1.14` and NumPy in a Python environment. Run `python3 ../scripts/terrain_cpu.py /tmp/terrain.usda` from ros2_ws with a new output path. The script calls the bundled terrain generator, writes a Z-up collision mesh in meters and checks the saved geometry. Physics and RTX sensor behavior require Isaac Sim.
 

@@ -7,13 +7,14 @@ from collections import deque
 import numpy as np
 import yaml
 import rclpy
+from action_msgs.msg import GoalStatus, GoalStatusArray
 from geometry_msgs.msg import Twist, TwistStamped
 from nav_msgs.msg import OccupancyGrid
 from nav2_msgs.msg import Costmap
 from rclpy.clock import Clock, ClockType
 from rclpy.duration import Duration
 from rclpy.node import Node
-from rclpy.qos import DurabilityPolicy, QoSProfile, qos_profile_sensor_data
+from rclpy.qos import DurabilityPolicy, QoSProfile, qos_profile_action_status_default, qos_profile_sensor_data
 from rclpy.time import Time
 from sensor_msgs.msg import PointCloud2, PointField
 from sensor_msgs_py import point_cloud2
@@ -151,13 +152,16 @@ class Terrain(Node):
         config = Path(get_package_share_directory('offroad_lidar')) / 'config'
         backend = self.declare_parameter('backend', 'nav2').value
         inflation = self.declare_parameter('mbf_inflation', 'costmap').value
+        iterations = self.declare_parameter('csf_iterations', 0).value
+        if scene == 'baseline' and iterations:
+            raise ValueError('baseline does not use CSF')
         self.cloth = None
         if scene != 'baseline':
             from csf import ClothMap
             if scene not in ('easy', 'medium', 'hard'):
                 raise ValueError(f'Unsupported scene: {scene}')
             self.cloth = ClothMap(config / f'emc_plugin_config_{scene}.yaml',
-                                  self.surface.size, self.surface.resolution)
+                                  self.surface.size, self.surface.resolution, iterations=iterations)
             if backend == 'mbf':
                 self.cloth.enable_window(config / 'emc_core_param.yaml')
             if backend == 'mbf' and inflation == 'costmap':
@@ -180,7 +184,10 @@ class Terrain(Node):
         if self.navigation:
             self.limits = VelocityLimits(config / 'teb_default.yaml')
             self.velocity = self.create_publisher(Twist, 'cmd_vel', 1)
+            self.command_enabled = backend != 'mbf'
             if backend == 'mbf':
+                self.create_subscription(GoalStatusArray, 'mbf_simple_server/exe_path/_action/status',
+                                         self.execution_status, qos_profile_action_status_default)
                 self.create_subscription(TwistStamped, 'mbf_simple_server/cmd_vel',
                                          lambda msg: self.forward(msg.twist), 1)
             else:
@@ -208,9 +215,19 @@ class Terrain(Node):
                 self.last_map = None
                 self.velocity.publish(Twist())
 
+    def execution_status(self, msg):
+        # MBF 1.2.1 can terminate with ROBOT_STUCK after publishing a nonzero
+        # command. Also reject late TwistStamped samples after the action ends.
+        active = any(entry.status in (GoalStatus.STATUS_ACCEPTED, GoalStatus.STATUS_EXECUTING)
+                     for entry in msg.status_list)
+        if self.command_enabled and not active:
+            self.velocity.publish(Twist())
+        self.command_enabled = active
+
     def forward(self, cmd):
         self.check_map()
-        self.velocity.publish(self.limits.apply(cmd) if self.last_map is not None else Twist())
+        enabled = self.command_enabled and self.last_map is not None
+        self.velocity.publish(self.limits.apply(cmd) if enabled else Twist())
 
     def receive(self, cloud):
         self.pending.append(cloud)

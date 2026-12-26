@@ -81,3 +81,35 @@ def test_lidarsimtuned_velocity_limits():
     assert (bounded.linear.x, bounded.angular.z) == (-.5, .3)
     cmd.linear.x = float('nan')
     assert limits.apply(cmd) == Twist()
+
+
+def test_mbf_terminal_status_stops_and_blocks_late_commands():
+    from types import SimpleNamespace
+    from action_msgs.msg import GoalStatus, GoalStatusArray
+    from geometry_msgs.msg import Twist
+    from terrain import Terrain
+
+    sent = []
+    node = SimpleNamespace(command_enabled=False, last_map=object(), check_map=lambda: None,
+                           limits=SimpleNamespace(apply=lambda cmd: cmd),
+                           velocity=SimpleNamespace(publish=sent.append))
+
+    def status(*states):
+        Terrain.execution_status(node, GoalStatusArray(status_list=[GoalStatus(status=s) for s in states]))
+
+    cmd = Twist()
+    cmd.linear.x = 1.
+    Terrain.forward(node, cmd)
+    assert sent[-1] == Twist()
+    status(GoalStatus.STATUS_EXECUTING)
+    Terrain.forward(node, cmd)
+    assert sent[-1] == cmd
+    status(GoalStatus.STATUS_ABORTED)
+    assert sent[-1] == Twist()
+    Terrain.forward(node, cmd)
+    assert sent[-1] == Twist()
+    status(GoalStatus.STATUS_ABORTED, GoalStatus.STATUS_EXECUTING)
+    Terrain.forward(node, cmd)
+    assert sent[-1] == cmd
+    status(GoalStatus.STATUS_CANCELING)
+    assert sent[-1] == Twist()
