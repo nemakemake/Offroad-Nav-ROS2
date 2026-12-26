@@ -15,7 +15,9 @@ def update_node(prim):
     kind = attr.default.split('ROS1')[-1]
     attr.default = 'isaacsim.ros2.bridge.ROS2' + kind
     # Keep prim names since other layers and graph edges use the original paths.
-    if kind == 'SubscribeTwist':
+    if kind == 'PublishClock':
+        prim.attributes['inputs:topicName'].default = '/clock'
+    elif kind == 'SubscribeTwist':
         prim.attributes['inputs:topicName'].default = '/cmd_vel'
     elif kind == 'CameraHelper':
         prim.attributes['inputs:enabled'].default = False
@@ -67,12 +69,19 @@ def main():
     parser.add_argument('profile', type=Path, help='Converted OmniLidar USD profile')
     args = parser.parse_args()
     profile = args.profile.resolve(strict=True)
+    prepare(profile)
+
+
+def prepare(profile):
+    from validate_isaac51 import validate
     stage = Usd.Stage.Open(str(profile))
     sensors = [p.GetPath() for p in stage.Traverse() if p.GetTypeName() == 'OmniLidar']
     if len(sensors) != 1:
-        parser.error('Expected exactly one OmniLidar in the profile')
+        raise ValueError('Expected exactly one OmniLidar in the profile')
     for name in ('barakuda', 'easy', 'medium', 'hard'):
         convert(name, profile, sensors[0])
+        if name != 'barakuda':
+            validate(ASSETS / f'{name}_jazzy.usd')
 
 
 if __name__ == '__main__':

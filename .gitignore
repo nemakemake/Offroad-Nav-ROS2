@@ -659,3 +659,5 @@ mono_depth/.catkin_tools/
 mono_depth/build/
 mono_depth/devel/
 mono_depth/logs/
+/assets/*_jazzy.usd
+/.isaac51/
