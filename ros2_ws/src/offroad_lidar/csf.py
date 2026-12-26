@@ -9,7 +9,7 @@ import yaml
 from offroad_cloth import simulate
 
 
-def inflate(layer, options):
+def inflate(layer, options, *, inflate_unknown=False):
     # plugins/inflation.py consumes these keys and ignores the metric aliases.
     width = options.get('kernel_size', 5)
     seeds = layer > options.get('threshold', .31)
@@ -18,33 +18,45 @@ def inflate(layer, options):
     mask = binary_dilation(seeds, np.ones((width, width), bool),
                            iterations=options.get('iterations', 1))
     result = layer.copy()
-    result[mask] = np.maximum(result[mask], options.get('inflation_cost', 1.))
+    # Optional costmap inflation policy. Never use missing cells as seeds.
+    maximum = np.fmax if inflate_unknown else np.maximum
+    result[mask] = maximum(result[mask], options.get('inflation_cost', 1.))
     return result
 
 
-def mbf_costs(layer):
+DEFAULT_COSTS = (.15, .29, .30)
+
+
+def mbf_costs(layer, thresholds=DEFAULT_COSTS):
     """MoveBaseGridMapLayer::toCostmap, preserving all 256 cost values."""
     result = np.full(layer.shape, 255, np.uint8)
     valid = np.isfinite(layer) & (layer != -1)
-    scaled = np.clip((layer[valid] - .15) / (.29 - .15), 0, 1)
+    free, inscribed, lethal = thresholds
+    scaled = np.clip((layer[valid] - free) / (inscribed - free), 0, 1)
     result[valid] = np.floor(253 * scaled + .5)
-    result[layer >= .30] = 254
+    result[layer >= lethal] = 254
     return result
 
 
-def occupancy(layer):
+def occupancy(layer, thresholds=DEFAULT_COSTS):
     # Quantize MoveBaseGridMapLayer::toCostmap to OccupancyGrid's 0..100 range.
     result = np.full(layer.shape, -1, np.int8)
     valid = np.isfinite(layer) & (layer != -1)
-    result[valid] = np.rint(99 * np.clip((layer[valid] - .15) / (.29 - .15), 0, 1))
-    result[layer >= .30] = 100
+    free, inscribed, lethal = thresholds
+    result[valid] = np.rint(99 * np.clip((layer[valid] - free) / (inscribed - free), 0, 1))
+    result[layer >= lethal] = 100
     return result
 
 
 class ClothMap:
-    def __init__(self, path, size, resolution, *, iterations=0, local_passes=0, fill_gaps=False):
+    def __init__(self, path, size, resolution, *, iterations=0, local_passes=0, fill_gaps=False,
+                 thresholds=DEFAULT_COSTS, inflation_threshold=None, batch_sparse=False, inflate_unknown=False, gap_iterations=0):
         profile = yaml.safe_load(Path(path).read_text())
         self.gap_filter = profile['min_filter']['extra_params'] if fill_gaps else None
+        if gap_iterations:
+            if not self.gap_filter or not 1 <= gap_iterations <= self.gap_filter['iteration_n']:
+                raise ValueError('Gap iteration limit requires MinFilter and must fit the profile')
+            self.gap_filter['iteration_n'] = gap_iterations
         self.params = profile['csf_segmentation_gpu']
         if type(iterations) is not int or not 0 <= iterations <= 1000:
             raise ValueError('csf_iterations must be an integer from 0 to 1000')
@@ -55,6 +67,17 @@ class ClothMap:
         if type(local_passes) is not int or local_passes not in (0, 1, 2):
             raise ValueError('Expected 0, 1 or 2 local CSF inflation passes')
         self.local_passes = local_passes
+        free, inscribed, lethal = thresholds
+        if not 0 <= free < inscribed <= lethal < math.inf:
+            raise ValueError('Require 0 <= free < inscribed <= lethal')
+        self.thresholds = thresholds
+        if inflation_threshold is not None:
+            if not 0 <= inflation_threshold < math.inf:
+                raise ValueError('Invalid CSF inflation threshold')
+            self.options['threshold'] = inflation_threshold
+        self.inflate_unknown = inflate_unknown
+        self.batch_sparse = batch_sparse
+        self.fragments = []
         self.offset = profile['csf_from_pcl2']['extra_params']['safe_all']
         self.resolution = resolution
         if self.params['csf_cloth_resolution'] != resolution:
@@ -111,15 +134,15 @@ class ClothMap:
     def mbf_layers(self, inflated=None):
         local = self.memory + self.offset
         if inflated is None:
-            inflated = inflate(local, self.options)
+            inflated = inflate(local, self.options, inflate_unknown=self.inflate_unknown)
         if self.local_passes:
             local = inflate(local, dict(self.options, iterations=self.local_passes))
-        return self.project_global(mbf_costs(inflated), 255), mbf_costs(local)
+        return self.project_global(mbf_costs(inflated, self.thresholds), 255), mbf_costs(local, self.thresholds)
 
     def local_grid(self):
-        return occupancy(self.memory + self.offset)
+        return occupancy(self.memory + self.offset, self.thresholds)
 
-    def update(self, xyz, raw, base):
+    def update(self, xyz, raw, base, stamp_ns=None):
         # The fusion kernels work in odometry axes relative to base_link.
         if hasattr(self, 'center'):
             self.move_to(base[:2])
@@ -130,10 +153,27 @@ class ClothMap:
         # is a placeholder. Apply the same validity mask to both layers.
         valid = np.isfinite(local).all(axis=1) & np.isfinite(raw).all(axis=1) & (raw != 0).any(axis=1)
         cloth_mask = valid & (np.abs(local) < [extent, extent, 1.7]).all(axis=1)
+        if self.batch_sparse:
+            if stamp_ns is None:
+                raise ValueError('Short scans require sensor timestamps')
+            # Each scan has already been transformed with its own TF into odom.
+            # Keep disjoint batches and never let a dense scan replay old hits.
+            if cloth_mask.sum() >= 100:
+                self.fragments.clear()
+            else:
+                self.fragments = [(t, pts) for t, pts in self.fragments
+                                  if 0 < stamp_ns - t < 1_000_000_000]
+                if cloth_mask.any():
+                    self.fragments.append((stamp_ns, xyz[cloth_mask].copy()))
+                    if sum(len(pts) for _, pts in self.fragments) >= 100:
+                        xyz = np.vstack([pts for _, pts in self.fragments])
+                        self.fragments.clear()
+                        local = (xyz - base).astype(np.float32)
+                        valid = cloth_mask = (np.abs(local) < [extent, extent, 1.7]).all(axis=1)
         points = local[cloth_mask]
         if len(points) < 100:
-            self.inflated = inflate(self.memory + self.offset, self.options)
-            return self.project_global(occupancy(self.inflated), -1), False
+            self.inflated = inflate(self.memory + self.offset, self.options, inflate_unknown=self.inflate_unknown)
+            return self.project_global(occupancy(self.inflated, self.thresholds), -1), False
         origin = points[:, :2].min(axis=0)
         cells = (points[:, :2] - origin) / np.float32(self.resolution)
         width, height = np.ceil(cells.max(axis=0)).astype(int) + 1
@@ -178,6 +218,6 @@ class ClothMap:
         boundary = known & binary_dilation(~known)
         local_cost[boundary] = np.fmax(local_cost[boundary], self.memory[boundary])
         self.memory[known] = local_cost[known]
-        self.inflated = inflate(self.memory + self.offset, self.options)
-        grid = occupancy(self.inflated)
+        self.inflated = inflate(self.memory + self.offset, self.options, inflate_unknown=self.inflate_unknown)
+        grid = occupancy(self.inflated, self.thresholds)
         return self.project_global(grid, -1), bool((grid[known] == 0).any())

@@ -164,9 +164,18 @@ class Terrain(Node):
             from csf import ClothMap
             if scene not in ('easy', 'medium', 'hard'):
                 raise ValueError(f'Unsupported scene: {scene}')
+            thresholds = (self.declare_parameter('free_space_threshold', .15).value,
+                          self.declare_parameter('inscribed_inflation_obstacle_threshold', .29).value,
+                          self.declare_parameter('lethal_obstacle_threshold', .30).value)
+            seed = self.declare_parameter('csf_inflation_threshold', .31).value
+            gap_iterations = self.declare_parameter('csf_gap_iterations', 0).value
+            unknown = self.declare_parameter('inflate_unknown', False).value
+            batch = self.declare_parameter('csf_batch_sparse', False).value
             self.cloth = ClothMap(config / f'emc_plugin_config_{scene}.yaml',
                                   self.surface.size, self.surface.resolution, iterations=iterations,
-                                  local_passes=passes, fill_gaps=fill_gaps)
+                                  local_passes=passes, fill_gaps=fill_gaps,
+                                  thresholds=thresholds, inflation_threshold=seed, batch_sparse=batch,
+                                  inflate_unknown=unknown, gap_iterations=gap_iterations)
             if backend == 'mbf':
                 self.cloth.enable_window(config / 'emc_core_param.yaml')
             if backend == 'mbf' and inflation == 'costmap':
@@ -207,6 +216,7 @@ class Terrain(Node):
             self.surface = ElevationMap(668, .15, self.step, self.memory, self.slope)
             if self.cloth is not None:
                 self.cloth.memory.fill(np.nan)
+                self.cloth.fragments.clear()
             self.last_scan = None
             self.pending.clear()
             self.last_map = None
@@ -295,7 +305,7 @@ class Terrain(Node):
         if self.cloth is not None:
             position = base.transform.translation
             origin = np.array([position.x, position.y, position.z])
-            grid, usable = self.cloth.update(xyz, points, origin)
+            grid, usable = self.cloth.update(xyz, points, origin, stamp.nanoseconds)
         if self.local_publisher is not None and self.local_publisher.get_subscription_count():
             local = grid.copy() if self.cloth is None else self.cloth.local_grid()
             if usable:

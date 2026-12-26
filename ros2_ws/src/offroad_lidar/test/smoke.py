@@ -133,6 +133,7 @@ def main():
     if dome:
         points = ground_returns(sensor.transform)
         print('OSDome ground returns', len(points))
+    fragment = 0
     position = 0.
     lateral = yaw = distance = 0.
     clearance = math.inf
@@ -148,6 +149,8 @@ def main():
             wall[:, 0] = 4.
         elif course == 'pair':
             wall = np.vstack((wall + [-.45, .2, 0.], wall + [.45, .2, 0.]))
+        if '--low-wall' in sys.argv:
+            wall[:, 2] -= .3
         wall[:, 2] += grade * wall[:, 0]
         if width:
             center = np.array([wall_x, offset])
@@ -296,6 +299,11 @@ def main():
         if course == 'long':
             # Keep sampling the flat plane beyond the original 30 m local window.
             observed = points + [position, lateral, 0.]
+        if '--sparse' in sys.argv:
+            # Alternate disjoint 80-return packets, retaining the actual wall.
+            sample = points[np.linspace(0, len(points)-1, 160-len(wall), dtype=int)]
+            observed = np.vstack((sample, wall))[fragment::2]
+            fragment = 1 - fragment
         scan = observed if dome else (observed - [position, lateral, 1. + position * grade]) @ rotation
         lidar.publish(create_cloud_xyz32(sensor.header, scan))
         if (request is None and client.server_is_ready() and now - start > 6

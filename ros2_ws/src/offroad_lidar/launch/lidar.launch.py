@@ -23,7 +23,13 @@ def generate_launch_description():
     def enabled(name):
         return IfCondition(PythonExpression([
             "'", navigation, "'.lower() in ('true', '1') and '", backend, "' == '", name, "'"]))
+    cost_defaults = {'free_space_threshold': '0.15', 'inscribed_inflation_obstacle_threshold': '0.29',
+                     'lethal_obstacle_threshold': '0.30', 'csf_inflation_threshold': '0.31'}
     terrain_options = {
+        **{key: ParameterValue(LaunchConfiguration(key), value_type=float) for key in cost_defaults},
+        'csf_gap_iterations': ParameterValue(LaunchConfiguration('csf_gap_iterations'), value_type=int),
+        'inflate_unknown': ParameterValue(LaunchConfiguration('inflate_unknown'), value_type=bool),
+        'csf_batch_sparse': ParameterValue(LaunchConfiguration('csf_batch_sparse'), value_type=bool),
         'backend': backend,
         'mbf_inflation': LaunchConfiguration('mbf_inflation'),
         'scene': scene,
@@ -37,6 +43,10 @@ def generate_launch_description():
             PythonExpression(["'", scene, "' != 'baseline'"]), value_type=bool),
     }
     return LaunchDescription([
+        *[DeclareLaunchArgument(key, default_value=value) for key, value in cost_defaults.items()],
+        DeclareLaunchArgument('csf_gap_iterations', default_value='0'),
+        DeclareLaunchArgument('inflate_unknown', default_value='false', choices=['true', 'false']),
+        DeclareLaunchArgument('csf_batch_sparse', default_value='false', choices=['true', 'false']),
         DeclareLaunchArgument('use_sim_time', default_value='true'),
         DeclareLaunchArgument('scene', default_value='easy',
                               choices=['baseline', 'easy', 'medium', 'hard']),

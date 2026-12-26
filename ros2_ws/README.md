@@ -153,9 +153,34 @@ The Barakuda preprocessing mask rejects any zero coordinate, while the pointclou
 
 For sparse returns separated from the ground, use `csf_fill_gaps:=true` at launch. This opt-in adaptation applies the original [MinFilter](../nav_stack/src/Barakuda/elevation_mapping_cupy/elevation_mapping_cupy/script/elevation_mapping_cupy/plugins/min_filter.py) neighborhood and iteration settings to missing cloth inputs using synchronous CPU passes. The unobserved cells themselves remain unknown on a fresh output map. This can change the surface near holes and needs validation on real scans. It cannot detect an object with no returns. The minimum cloud size, crop and 0.30 m lethal residual threshold remain unchanged. The 0.20 m control is below this threshold.
 
+### Short packets and low obstacles
+
+The original GPU filter requires 100 cropped returns. The MBF conversion uses free, inscribed and lethal thresholds of 0.15, 0.29 and 0.30 m. The [inflation plugin](../nav_stack/src/Barakuda/elevation_mapping_cupy/elevation_mapping_cupy/script/elevation_mapping_cupy/plugins/inflation.py) seeds expansion strictly above 0.31 m. The launch defaults preserve those settings.
+
+For a separate CPU experiment with 20 cm walls, use these options together in an isolated simulation.
+
+```bash
+../scripts/launch_jazzy.sh backend:=mbf csf_batch_sparse:=true csf_fill_gaps:=true \
+  csf_gap_iterations:=1 csf_iterations:=500 mbf_local_passes:=2 inflate_unknown:=true \
+  free_space_threshold:=0.10 inscribed_inflation_obstacle_threshold:=0.14 \
+  lethal_obstacle_threshold:=0.15 csf_inflation_threshold:=0.15
+```
+
+- Short packets are transformed independently into odom and combined in disjoint batches spanning less than one second of sensor time. A dense scan discards pending fragments. An incomplete batch cannot refresh the command gate. Moving objects can leave displaced returns.
+- One MinFilter pass limits the spread of lower elevations across a sparse slope. A zero override uses the profile count.
+- The optional global inflation policy also marks unknown cells inside the dilated obstacle mask. Unknown cells never seed expansion. Local costs retain unknowns. This is a ROS 2 adaptation. The original plugin preserves NaNs, allowing A* to route through gaps next to obstacles.
+- The lower thresholds are experimental residual settings. Object height and the measured residual can differ. The synthetic wall provides known returns and the fixture does not simulate ray occlusion.
+
+```bash
+python3 src/offroad_lidar/test/sparse.py > sparse.csv
+python3 src/offroad_lidar/test/run_smoke.py --domain 95 --detour --sparse --low-wall --inflate-unknown --csf-fill-gaps --gap-iterations 1 --grade -10 --csf-iterations 500 --mbf-local-passes 2
+```
+
+The CSV compares two configurations at a common 500 cloth iterations with gap filling enabled. Both use the same deterministic noise and sampling. The tuned configuration also uses the above batching, thresholds, one gap pass and inflation settings. Each 50 or 99 point packet is one half of a scan. The live fixture alternates two 80 point packets.
+
 ### Reproducing CPU checks
 
-Run `./ci.sh` after building in a sourced Jazzy environment with domains 81–94 free. To build the optional CPU image from the repository root, run `docker build -f ros2_ws/Dockerfile -t offroad-jazzy .` then `docker run --rm offroad-jazzy ./ci.sh`. The default image command starts MBF without a simulator.
+Run `./ci.sh` after building in a sourced Jazzy environment with domains 81–95 free. To build the optional CPU image from the repository root, run `docker build -f ros2_ws/Dockerfile -t offroad-jazzy .` then `docker run --rm offroad-jazzy ./ci.sh`. The default image command starts MBF without a simulator.
 
 To generate a terrain mesh separately, install `usd-core==26.11`, `perlin-noise==1.14` and NumPy in a Python environment. Run `python3 ../scripts/terrain_cpu.py /tmp/terrain.usda` from ros2_ws with a new output path. The script calls the bundled terrain generator, writes a Z-up collision mesh in meters and checks the saved geometry. Physics and RTX sensor behavior require Isaac Sim.
 

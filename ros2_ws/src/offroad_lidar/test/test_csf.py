@@ -201,3 +201,48 @@ def test_gap_filter_does_not_publish_unmeasured_ground(grade):
     _, valid = mapper.update(cloud, raw, np.zeros(3))
     _, local = mapper.mbf_layers()
     assert valid and local[100, 106] == 255 and not (local == 254).any()
+
+
+def test_sparse_packets_are_disjoint_and_expire():
+    mapper = ClothMap(CONFIG / 'emc_plugin_config_easy.yaml', 200, .15,
+                      batch_sparse=True, fill_gaps=True, iterations=500)
+    points = scan(0.)[::40][:100]
+    def send(cloud, stamp):
+        return mapper.update(cloud, cloud, np.zeros(3), stamp)[1]
+    assert not send(points[:60], 0)
+    assert not send(points[60:], 1_000_000_000)
+    assert not send(np.zeros((70, 3)), 1_100_000_000)
+    assert send(points[:60], 1_200_000_000)
+    assert not mapper.fragments
+    assert not send(points[:60], 1_300_000_000)
+    assert send(points, 1_400_000_000)
+    assert not mapper.fragments
+
+
+def test_inflate_unknown_only_near_observed_obstacles():
+    layer = np.full((15, 15), np.nan)
+    layer[7, 7] = .2
+    options = dict(threshold=.15)
+    assert np.isnan(inflate(layer, options)[7, 8])
+    expanded = inflate(layer, options, inflate_unknown=True)
+    assert expanded[7, 9] == 1 and np.isnan(expanded[7, 10])
+    assert np.isnan(layer[7, 9])
+
+
+def test_low_cost_thresholds():
+    limits = (.10, .14, .15)
+    residual = np.array([-.1, .10, .14, .15, .20, np.nan])
+    assert mbf_costs(residual, limits).tolist() == [0, 0, 253, 254, 254, 255]
+    assert occupancy(residual, limits).tolist() == [0, 0, 99, 100, 100, -1]
+    with pytest.raises(ValueError):
+        ClothMap(CONFIG / 'emc_plugin_config_easy.yaml', 200, .15, thresholds=(.15, .29, .15))
+
+
+@pytest.mark.parametrize('scene', ['easy', 'medium', 'hard'])
+@pytest.mark.parametrize('grade', [-.10, 0., .10])
+def test_short_packets_and_low_wall(scene, grade):
+    from sparse import measure
+    assert measure(scene, grade, 50, .2, False)[:3] == (0, 255, 255)
+    for count in (50, 100, 600):
+        assert measure(scene, grade, count, 0., True)[3] == 0
+        assert measure(scene, grade, count, .2, True)[:3] == (1, 254, 254)
