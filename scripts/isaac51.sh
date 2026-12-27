@@ -12,6 +12,9 @@ case "$action" in
   profile)
     cd "$work"
     exec python3 "$root/scripts/generate_dome_lidar.py" ;;
+  convert-cpu)
+    exec "${USD_PYTHON:-python3}" scripts/osdome_usd.py \
+      "$work/osdome_singleshot_datasheet_spec.json" "$work/osdome_cpu.usd" ;;
   check)
     source /opt/ros/jazzy/setup.bash
     exec python3 scripts/check_isaac51.py "$@" ;;
@@ -27,7 +30,7 @@ case "$action" in
     colcon test-result --verbose
     exit ;;
   convert|sim) ;;
-  *) echo 'Usage: scripts/isaac51.sh profile | convert [--help] | sim [PROFILE] [--scene easy] [--gui] | build | nav [scene:=easy] | check [--timeout 60]'; exit 2 ;;
+  *) echo 'Usage: scripts/isaac51.sh profile | convert-cpu | convert [--help] | sim [PROFILE] [--scene easy] [--gui] | build | nav [scene:=easy] | check [--timeout 60]'; exit 2 ;;
 esac
 : "${ISAAC_SIM_PATH:?Set ISAAC_SIM_PATH to the Isaac Sim 5.1.0 installation directory}"
 if [[ -n "${ROS_DISTRO:-}" || -n "${AMENT_PREFIX_PATH:-}" ]]; then

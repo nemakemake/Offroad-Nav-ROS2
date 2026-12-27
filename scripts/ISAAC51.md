@@ -48,4 +48,53 @@ ros2 bag record /clock /tf /tf_static /imu/odometry /ouster/imu /ouster/points /
 
 LiDAR only. Camera publishers are disabled. Original scene geometry and graph paths are retained. The ROS 1 plotting runner is separate. See [RTX LiDAR](https://docs.isaacsim.omniverse.nvidia.com/5.1.0/sensors/isaacsim_sensors_rtx_lidar.html) and [ROS 2 RTX helper](https://docs.isaacsim.omniverse.nvidia.com/5.1.0/py/source/extensions/isaacsim.ros2.bridge/docs/ogn/OgnROS2RtxLidarHelper.html).
 
-CPU checks use separate environments. Run `python3 scripts/verify_isaac51.py` with NumPy and usd-core (tested with 26.11), then `ROS_DOMAIN_ID=96 python3 scripts/verify_bridge51.py` in a sourced Jazzy shell on an unused domain. These use a placeholder sensor and synthetic messages. Actual conversion, graph execution, RTX returns, physics and closed-loop navigation require validation on the GPU machine.
+CPU checks use separate environments. Run `python3 scripts/verify_isaac51.py` with NumPy and usd-core (tested with 26.11), then `ROS_DOMAIN_ID=96 python3 scripts/verify_bridge51.py` in a sourced Jazzy shell on an unused domain. These use the offline OSDome profile and synthetic ROS messages. Actual conversion, graph execution, RTX returns, physics and closed-loop navigation require validation on the GPU machine.
+
+## Offline OSDome conversion without Kit, GPU or RTX
+
+A ready-to-use profile is included. On the GPU workstation with ISAAC_SIM_PATH set, run
+`scripts/isaac51.sh sim assets/profiles/osdome_cpu.usd --scene easy` to skip both conversion steps.
+SHA-256 is `cd24d742a053b0acfc9466b744420e33c54ec1dd032309442e8f21f2e0e88a3c`.
+
+Run from the checkout root with system NumPy and an isolated OpenUSD interpreter.
+If needed, install python3-venv first. Skip venv creation and pip when an existing
+USD_PYTHON environment already has usd-core.
+
+```bash
+python3 -m venv .isaac51/usd-env
+export USD_PYTHON="$PWD/.isaac51/usd-env/bin/python"
+"$USD_PYTHON" -m pip install usd-core==26.11 numpy
+scripts/isaac51.sh profile
+scripts/isaac51.sh convert-cpu
+"$USD_PYTHON" scripts/verify_isaac51.py
+```
+
+The standalone converter also accepts explicit paths with
+`"$USD_PYTHON" scripts/osdome_usd.py input.json output.usda`.
+It targets the bundled 128 by 512 singleshot profile only. The wrapper writes
+`.isaac51/osdome_cpu.usd` separately from the NVIDIA converter output.
+Copy just that file to the same relative path on the GPU host or recreate it there.
+Use a clean Kit shell with ISAAC_SIM_PATH set. Pass the file explicitly.
+
+```bash
+scripts/isaac51.sh sim .isaac51/osdome_cpu.usd --scene easy
+```
+
+In a separate ROS terminal run `scripts/isaac51.sh check --timeout 90`.
+Record the driver, profile SHA-256, Kit log and check.json. For a driver comparison,
+keep the profile identical on both runs. Test the NVIDIA converter separately.
+
+The [5.1.0 NVIDIA source](https://github.com/isaac-sim/IsaacSim/blob/v5.1.0/source/tools/isaacsim.sensors.rtx/convert_lidar_json_to_usda.py#L40-L153)
+uses registered attributes, uppercase tokens and one-based state names.
+Plain usd-core lacks the registered schemas. We explicitly author the Core API
+and types from the [Omni Sensors schema](https://docs.omniverse.nvidia.com/kit/docs/omni.usd.schema.omni_sensors/109.0.0/omni_sensors_schema.html).
+The Core API includes s001. The array IDs and numberOfChannels are preserved
+as generated, including 65536 declared channels with IDs 0 through 127.
+
+Deliberate differences from NVIDIA's direct field lookup include mapping reportRateBaseHz
+to patternFiringRateHz, wavelengthNm to waveLengthNm, effectiveApertureSize to
+effectiveApertureSizeM, minReflectanceRange to minReflectionRangeM, and ranges
+to rangesMinM/rangesMaxM. Average power has no direct peak-power equivalent.
+The converter reports skipped fields and rejects missing emitter arrays.
+CPU checks cover serialization, composition and transforms. Only Kit can verify
+schema registration, active RTX returns and device-specific behavior.
