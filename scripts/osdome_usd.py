@@ -43,11 +43,13 @@ def number(x, unsigned=False):
     return float(x)
 
 
-def build(p):
+def build(p, *, original_channels=False):
     if (p['scanType'] != 'solidState' or p['emitterStateCount'] != 1
             or len(p['emitterStates']) != 1 or p['numLines'] != 128
             or p['numRaysPerLine'] != [512]*128 or p['numberOfEmitters'] != 65536):
         raise ValueError('Expected OSDome singleshot 128 x 512')
+    if p['numberOfChannels'] != p['numberOfEmitters']:
+        raise ValueError('Expected 65536 OSDome channels')
     ranges = p['ranges']
     if (not 0 <= p['nearRangeM'] < p['farRangeM'] or not ranges
             or len(ranges) != p['rangeCount']
@@ -92,7 +94,13 @@ def build(p):
             raise ValueError(f'Invalid length for {key}')
         uint = kind == T.UIntArray
         values = [number(x, uint) for x in values]
-        limit = {'channelId': p['numberOfChannels'], 'rangeId': p['rangeCount'],
+        if key == 'channelId':
+            # Accept both the generator's repeated IDs and one-based RTX IDs.
+            if max(values) > p['numberOfChannels']:
+                raise ValueError('Out of bounds: channelId')
+            if not original_channels:
+                values = list(range(1, len(values) + 1))
+        limit = {'rangeId': p['rangeCount'],
                  'bank': p['numLines']}.get(key)
         if limit is not None and max(values) >= limit:
             raise ValueError(f'Out of bounds: {key}')
@@ -102,10 +110,10 @@ def build(p):
     return stage
 
 
-def convert(source, dest):
+def convert(source, dest, *, original_channels=False):
     if dest.suffix not in ('.usd', '.usda', '.usdc') or dest.resolve() == source.resolve():
         raise ValueError('Expected a separate USD output')
-    stage = build(json.loads(source.read_text())['profile'])
+    stage = build(json.loads(source.read_text())['profile'], original_channels=original_channels)
     with tempfile.TemporaryDirectory(dir=dest.parent) as tmp:
         path = Path(tmp) / dest.name
         if not stage.GetRootLayer().Export(str(path)):
@@ -126,5 +134,7 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('source', type=Path)
     parser.add_argument('dest', type=Path)
+    parser.add_argument('--original-channels', action='store_true',
+                        help='Keep input channelId values instead of assigning 1 through 65536')
     args = parser.parse_args()
-    convert(args.source, args.dest)
+    convert(args.source, args.dest, original_channels=args.original_channels)

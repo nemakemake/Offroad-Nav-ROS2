@@ -133,7 +133,7 @@ scripts/isaac51.sh check --timeout 90 --output "$RUN/check.json" 2>&1 | tee "$RU
 
 ### Отдельная проверка при сбое конвертера NVIDIA
 
-Готовый профиль запускается командой `scripts/isaac51.sh sim assets/profiles/osdome_cpu.usd --scene easy`. Для автономной генерации профиля следуй разделу Offline OSDome в [scripts/ISAAC51.md](scripts/ISAAC51.md). После convert-cpu передай путь явно через `scripts/isaac51.sh sim .isaac51/osdome_cpu.usd --scene easy`. Зафиксируй SHA-256 профиля и версию драйвера. Запуск симуляции по-прежнему требует RTX.
+Готовый профиль запускается командой `scripts/isaac51.sh sim assets/profiles/osdome_cpu.usd --scene easy`. В готовом профиле channelId идёт от 1 до 65536. Для контрольного опыта после profile выполни `scripts/isaac51.sh convert-cpu --original-channels` и передай в sim файл `.isaac51/osdome_original.usd`. Для автономной генерации профиля следуй разделу Offline OSDome в [scripts/ISAAC51.md](scripts/ISAAC51.md). После convert-cpu передай путь явно через `scripts/isaac51.sh sim .isaac51/osdome_cpu.usd --scene easy`. Зафиксируй SHA-256 профиля и версию драйвера. Запуск симуляции по-прежнему требует RTX.
 
 ## 6. Передай результат
 

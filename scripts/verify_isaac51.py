@@ -26,22 +26,40 @@ with tempfile.TemporaryDirectory() as work:
     profile = tmp / 'osdome.usd'
     dome.convert(next(tmp.glob('*.json')), profile)
 
-    def verify_sensor(sensor):
+    def verify_sensor(sensor, original=False):
         check(sensor.GetTypeName() == 'OmniLidar', 'sensor type')
         check(dome.API in sensor.GetMetadata('apiSchemas').GetAppliedItems(), 'API')
         for key, values in spec['emitterStates'][0].items():
             attr = sensor.GetAttribute('omni:sensor:Core:emitterState:s001:' + key)
             dtype = np.float32 if key.endswith('Deg') else np.uint32
+            if key == 'channelId' and not original:
+                values = np.arange(1, 65537, dtype=np.uint32)
             actual = np.asarray(attr.Get())
             check(actual.dtype == dtype and np.array_equal(actual, np.asarray(values, dtype)), key)
-        for key, value in {'scanType': 'SOLID_STATE', 'numberOfEmitters': 65536,
+        for key, value in {'scanType': 'SOLID_STATE', 'numberOfEmitters': 65536, 'numberOfChannels': 65536,
                            'scanRateBaseHz': 10, 'patternFiringRateHz': 10,
                            'rangesMinM': [.5], 'rangesMaxM': [200.], 'waveLengthNm': 865.}.items():
             check(np.array_equal(sensor.GetAttribute('omni:sensor:Core:' + key).Get(), value), key)
 
     standalone = Usd.Stage.Open(str(profile))
     verify_sensor(standalone.GetDefaultPrim())
-    for change in (dict(emitterStateCount=2), dict(numberOfEmitters=0),
+    legacy = tmp / 'original.usd'
+    dome.convert(next(tmp.glob('*.json')), legacy, original_channels=True)
+    old = Usd.Stage.Open(str(legacy))
+    verify_sensor(old.GetDefaultPrim(), original=True)
+    packaged = Usd.Stage.Open(str(root / 'assets/profiles/osdome_cpu.usd'))
+    verify_sensor(packaged.GetDefaultPrim())
+    def layer(stage):
+        return stage.GetRootLayer().ExportToString()
+    check(layer(packaged) == layer(standalone), 'stale packaged USD')
+    key = dome.STATE + 'channelId'
+    check(layer(old) != layer(standalone), 'identical channel modes')
+    old.GetDefaultPrim().GetAttribute(key).Set(standalone.GetDefaultPrim().GetAttribute(key).Get())
+    check(layer(old) == layer(standalone), 'unexpected changes beyond channelId')
+    print('Packaged profile matches. Only channelId differs between modes.')
+    for change in (dict(numberOfChannels=128),
+                   dict(emitterStates=[dict(spec['emitterStates'][0], channelId=[65537]*65536)]),
+                   dict(emitterStateCount=2), dict(numberOfEmitters=0),
                    dict(scanRateBaseHz=float('nan')), dict(rangeCount=2),
                    dict(emitterStates=[dict(spec['emitterStates'][0], azimuthDeg=[])]),
                    dict(emitterStates=[dict(spec['emitterStates'][0], channelId=[-1]*65536)])):
@@ -50,7 +68,7 @@ with tempfile.TemporaryDirectory() as work:
         except ValueError:
             continue
         raise AssertionError(list(change))
-    print('Rejected six malformed profiles')
+    print('Rejected eight malformed profiles')
     port.prepare(profile)
     for name in ('easy', 'medium', 'hard'):
         mask = Usd.StagePopulationMask()

@@ -54,7 +54,7 @@ CPU checks use separate environments. Run `python3 scripts/verify_isaac51.py` wi
 
 A ready-to-use profile is included. On the GPU workstation with ISAAC_SIM_PATH set, run
 `scripts/isaac51.sh sim assets/profiles/osdome_cpu.usd --scene easy` to skip both conversion steps.
-SHA-256 is `cd24d742a053b0acfc9466b744420e33c54ec1dd032309442e8f21f2e0e88a3c`.
+SHA-256 is `1b72f38d2c594764ef210ee848ce8761a7d68cb9f7c6b78bdb1115d052390b5d`.
 
 Run from the checkout root with system NumPy and an isolated OpenUSD interpreter.
 If needed, install python3-venv first. Skip venv creation and pip when an existing
@@ -88,8 +88,17 @@ The [5.1.0 NVIDIA source](https://github.com/isaac-sim/IsaacSim/blob/v5.1.0/sour
 uses registered attributes, uppercase tokens and one-based state names.
 Plain usd-core lacks the registered schemas. We explicitly author the Core API
 and types from the [Omni Sensors schema](https://docs.omniverse.nvidia.com/kit/docs/omni.usd.schema.omni_sensors/109.0.0/omni_sensors_schema.html).
-The Core API includes s001. The array IDs and numberOfChannels are preserved
-as generated, including 65536 declared channels with IDs 0 through 127.
+The Core API includes s001. The CPU converter assigns one unique channelId per ray
+from 1 through 65536 in emission order, preserving numberOfChannels=65536,
+bank and rangeId. This matches the channel layout that passed the remote ROS
+bridge check. The original JSON generator and NVIDIA converter are unchanged.
+
+For a control run, use `scripts/isaac51.sh convert-cpu --original-channels`
+after profile generation. It preserves the input IDs (0 through 127 repeated)
+in `.isaac51/osdome_original.usd`. Pass this path explicitly to sim.
+The standalone Python command accepts the same flag. The original mode
+reproduces the previous CPU profile, which did not yield valid clouds in
+the reported GPU trial.
 
 Deliberate differences from NVIDIA's direct field lookup include mapping reportRateBaseHz
 to patternFiringRateHz, wavelengthNm to waveLengthNm, effectiveApertureSize to
