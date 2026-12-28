@@ -14,7 +14,7 @@ install(FILES "${original_config}/emc_core_param.yaml" "${original_config}/costm
 foreach(scene easy medium hard)
   install(FILES "${original_config}/emc_plugin_config_${scene}.yaml" DESTINATION share/${PROJECT_NAME}/config)
 endforeach()
-install(FILES csf.py DESTINATION lib/${PROJECT_NAME})
+install(FILES csf.py history_map.py DESTINATION lib/${PROJECT_NAME})
 install(PROGRAMS terrain.py DESTINATION lib/${PROJECT_NAME})
 install(DIRECTORY config launch DESTINATION share/${PROJECT_NAME})
 if(BUILD_TESTING)

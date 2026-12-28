@@ -246,3 +246,70 @@ def test_short_packets_and_low_wall(scene, grade):
     for count in (50, 100, 600):
         assert measure(scene, grade, count, 0., True)[3] == 0
         assert measure(scene, grade, count, .2, True)[:3] == (1, 254, 254)
+
+
+def history_mapper(confirmations=1):
+    mapper = ClothMap(CONFIG / 'emc_plugin_config_easy.yaml', 668, .15, iterations=500)
+    mapper.enable_window(CONFIG / 'emc_core_param.yaml')
+    mapper.accumulate(confirmations, 'easy')
+    return mapper
+
+
+def test_disjoint_return_and_reset():
+    mapper = history_mapper()
+    cloud = scan(0, True)
+    first, _ = mapper.update(cloud, cloud, np.zeros(3), 1)
+    original = mapper.memory.copy()
+    away = np.array([33., -3., 0.])
+    second, _ = mapper.update(cloud + away, cloud, away, 2)
+    assert (second >= 0).sum() == 2 * (first >= 0).sum() > 0
+    assert np.array_equal(first[first >= 0], second[first >= 0])
+    mapper.move_to(np.zeros(2))
+    np.testing.assert_equal(mapper.memory, original)
+    mapper.reset()
+    assert np.isnan(mapper.memory).all() and np.isnan(mapper.history.residual).all()
+
+
+@pytest.mark.parametrize('count', [1, 3])
+def test_clear_evidence(count):
+    mapper = history_mapper(count)
+    history = mapper.history
+
+    def observe(value, t):
+        cell = np.full_like(mapper.memory, np.nan)
+        cell[100, 100] = value
+        history.observe(mapper.center, cell, t, 0, mapper.thresholds)
+        return history.residual[334, 334]
+
+    assert observe(.5, 1) == .5
+    assert observe(0, 1) == .5
+    assert observe(np.nan, 2) == .5
+    if count == 3:
+        assert observe(0, 3) == .5
+        assert observe(.22, 4) == .5
+        assert observe(0, 5) == .5
+        assert observe(0, 6) == .5
+    assert observe(0, 7) == 0
+
+
+def test_snapshot(tmp_path):
+    mapper = history_mapper()
+    history = mapper.history
+    surface = SimpleNamespace(height=np.zeros_like(history.residual),
+                              variance=np.zeros_like(history.residual),
+                              seen=np.zeros_like(history.seen, dtype=float))
+    surface.height[0, 0] = 8
+    history.residual[0, 0] = .5
+    path = tmp_path / 'map.npz'
+    history.save(path, surface)
+    history.clear()
+    surface.height.fill(0)
+    history.load(path, surface)
+    assert surface.height[0, 0] == 8 and history.residual[0, 0] == .5
+    with pytest.raises(ValueError):
+        history_mapper(3).history.load(path, surface)
+    mapper.move_to(np.array([-50.1, -50.1]))
+    assert mapper.memory[100, 100] == .5
+    assert np.isnan(mapper.memory[:100]).all()
+    mapper.move_to(np.array([100., 0.]))
+    assert np.isnan(mapper.memory).all()

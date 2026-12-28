@@ -77,6 +77,7 @@ class ClothMap:
             self.options['threshold'] = inflation_threshold
         self.inflate_unknown = inflate_unknown
         self.batch_sparse = batch_sparse
+        self.history = None
         self.fragments = []
         self.offset = profile['csf_from_pcl2']['extra_params']['safe_all']
         self.resolution = resolution
@@ -94,11 +95,29 @@ class ClothMap:
         self.center = np.zeros(2, dtype=int)
         self.memory = np.full((self.size, self.size), np.nan, np.float32)
 
+    def accumulate(self, confirmations=1, profile=''):
+        from history_map import HistoryMap
+        self.history = HistoryMap(self.global_size, self.resolution, confirmations, profile)
+
+    def global_cost(self):
+        data = self.history.residual if self.history else self.memory
+        return inflate(data + self.offset, self.options, inflate_unknown=self.inflate_unknown)
+
+    def reset(self):
+        self.memory.fill(np.nan)
+        self.fragments.clear()
+        if self.history:
+            self.history.clear()
+
     def move_to(self, xy):
         # elevation_mapping.py move_to/shift_map_xy, arrays here use row=y.
         delta = np.rint((xy - self.center * self.resolution) / self.resolution).astype(int)
         self.center += delta
         if not delta.any():
+            return
+        if self.history:
+            self.memory.fill(np.nan)
+            self.history.restore(self.center, self.memory)
             return
         self.memory = np.roll(self.memory, -delta[::-1], axis=(0, 1))
         for axis, shift in enumerate(delta[::-1]):
@@ -107,7 +126,7 @@ class ClothMap:
                 self.memory.swapaxes(axis, 0)[exposed] = np.nan
 
     def project_global(self, local, unknown):
-        if not hasattr(self, 'center'):
+        if not hasattr(self, 'center') or local.shape == (self.global_size, self.global_size):
             return local
         out = np.full((self.global_size, self.global_size), unknown, local.dtype)
         offset = self.center[::-1] + (self.global_size - self.size) // 2
@@ -134,7 +153,7 @@ class ClothMap:
     def mbf_layers(self, inflated=None):
         local = self.memory + self.offset
         if inflated is None:
-            inflated = inflate(local, self.options, inflate_unknown=self.inflate_unknown)
+            inflated = self.global_cost()
         if self.local_passes:
             local = inflate(local, dict(self.options, iterations=self.local_passes))
         return self.project_global(mbf_costs(inflated, self.thresholds), 255), mbf_costs(local, self.thresholds)
@@ -172,7 +191,7 @@ class ClothMap:
                         valid = cloth_mask = (np.abs(local) < [extent, extent, 1.7]).all(axis=1)
         points = local[cloth_mask]
         if len(points) < 100:
-            self.inflated = inflate(self.memory + self.offset, self.options, inflate_unknown=self.inflate_unknown)
+            self.inflated = self.global_cost()
             return self.project_global(occupancy(self.inflated, self.thresholds), -1), False
         origin = points[:, :2].min(axis=0)
         cells = (points[:, :2] - origin) / np.float32(self.resolution)
@@ -217,7 +236,10 @@ class ClothMap:
         known = np.isfinite(local_cost)
         boundary = known & binary_dilation(~known)
         local_cost[boundary] = np.fmax(local_cost[boundary], self.memory[boundary])
+        if self.history:
+            self.history.observe(self.center, local_cost, stamp_ns, self.offset, self.thresholds)
         self.memory[known] = local_cost[known]
-        self.inflated = inflate(self.memory + self.offset, self.options, inflate_unknown=self.inflate_unknown)
+        self.inflated = self.global_cost()
         grid = occupancy(self.inflated, self.thresholds)
-        return self.project_global(grid, -1), bool((grid[known] == 0).any())
+        observed = self.project_global(known, False) if self.history else known
+        return self.project_global(grid, -1), bool((grid[observed] == 0).any())

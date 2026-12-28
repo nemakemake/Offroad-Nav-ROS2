@@ -26,6 +26,10 @@ def generate_launch_description():
     cost_defaults = {'free_space_threshold': '0.15', 'inscribed_inflation_obstacle_threshold': '0.29',
                      'lethal_obstacle_threshold': '0.30', 'csf_inflation_threshold': '0.31'}
     terrain_options = {
+        'map_mode': LaunchConfiguration('map_mode'),
+        'clear_observations': ParameterValue(LaunchConfiguration('clear_observations'), value_type=int),
+        'load_map': ParameterValue(LaunchConfiguration('load_map'), value_type=str),
+        'save_map': ParameterValue(LaunchConfiguration('save_map'), value_type=str),
         **{key: ParameterValue(LaunchConfiguration(key), value_type=float) for key in cost_defaults},
         'csf_gap_iterations': ParameterValue(LaunchConfiguration('csf_gap_iterations'), value_type=int),
         'inflate_unknown': ParameterValue(LaunchConfiguration('inflate_unknown'), value_type=bool),
@@ -43,6 +47,10 @@ def generate_launch_description():
             PythonExpression(["'", scene, "' != 'baseline'"]), value_type=bool),
     }
     return LaunchDescription([
+        DeclareLaunchArgument('map_mode', default_value='rolling', choices=['rolling', 'accumulated']),
+        DeclareLaunchArgument('clear_observations', default_value='1'),
+        DeclareLaunchArgument('load_map', default_value=''),
+        DeclareLaunchArgument('save_map', default_value=''),
         *[DeclareLaunchArgument(key, default_value=value) for key, value in cost_defaults.items()],
         DeclareLaunchArgument('csf_gap_iterations', default_value='0'),
         DeclareLaunchArgument('inflate_unknown', default_value='false', choices=['true', 'false']),

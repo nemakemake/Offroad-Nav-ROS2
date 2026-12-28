@@ -45,7 +45,7 @@ class ElevationMap:
         self.blocked = np.zeros(shape, dtype=bool)
         self.last_obstacle = np.full(shape, -np.inf)
 
-    def update(self, points, stamp, sensor):
+    def update(self, points, stamp, sensor, *, height_only=False):
         points = points[np.isfinite(points).all(axis=1)]
         cells = np.floor(points[:, :2] / self.resolution + self.size / 2)
         valid = ((cells >= 0) & (cells < self.size)).all(axis=1)
@@ -71,6 +71,8 @@ class ElevationMap:
         self.height[idx] += gain * residual
         self.variance[idx] = gain * noise
         self.seen[idx] = stamp
+        if height_only:
+            return
         obstacle = (high[idx] - measurement >= self.step) | jump
         # Only a new observation can clear a hazard. Occlusion cannot clear it.
         self.last_obstacle[rows[obstacle], cols[obstacle]] = stamp
@@ -159,6 +161,16 @@ class Terrain(Node):
         fill_gaps = self.declare_parameter('csf_fill_gaps', False).value
         if scene == 'baseline' and (iterations or fill_gaps):
             raise ValueError('baseline does not use CSF')
+        mode = self.declare_parameter('map_mode', 'rolling').value
+        confirmations = self.declare_parameter('clear_observations', 1).value
+        load_path = self.declare_parameter('load_map', '').value
+        save_path = self.declare_parameter('save_map', '').value
+        self.accumulated = mode == 'accumulated'
+        if mode not in ('rolling', 'accumulated') or (self.accumulated and
+                (backend != 'mbf' or scene == 'baseline')):
+            raise ValueError('Accumulation requires MBF with a CSF scene')
+        if not self.accumulated and (load_path or save_path or confirmations != 1):
+            raise ValueError('Select map_mode:=accumulated for persistence or confirmation')
         self.cloth = None
         if scene != 'baseline':
             from csf import ClothMap
@@ -180,6 +192,24 @@ class Terrain(Node):
                 self.cloth.enable_window(config / 'emc_core_param.yaml')
             if backend == 'mbf' and inflation == 'costmap':
                 self.cloth.use_global_radius(config / 'costmap_global.yaml')
+        if self.accumulated:
+            self.cloth.accumulate(confirmations, scene)
+            if load_path:
+                self.cloth.history.load(load_path, self.surface)
+                self.cloth.history.restore(self.cloth.center, self.cloth.memory)
+            if save_path:
+                from std_srvs.srv import Trigger
+
+                def save(request, response):
+                    try:
+                        self.cloth.history.save(save_path, self.surface)
+                        response.success = True
+                        response.message = save_path
+                    except OSError as exc:
+                        response.message = str(exc)
+                    return response
+
+                self.create_service(Trigger, 'save_terrain', save)
         self.elevation = self.create_publisher(PointCloud2, 'elevation', 1)
         self.steady = Clock(clock_type=ClockType.STEADY_TIME)
         self.last_clock = self.get_clock().now()
@@ -215,8 +245,7 @@ class Terrain(Node):
         if now < self.last_clock:
             self.surface = ElevationMap(668, .15, self.step, self.memory, self.slope)
             if self.cloth is not None:
-                self.cloth.memory.fill(np.nan)
-                self.cloth.fragments.clear()
+                self.cloth.reset()
             self.last_scan = None
             self.pending.clear()
             self.last_map = None
@@ -300,7 +329,10 @@ class Terrain(Node):
         t = tf.transform.translation
         xyz = transform_points(points, tf.transform)
         diagnostics = self.elevation.get_subscription_count() > 0
-        if self.cloth is None or diagnostics:
+        if self.accumulated:
+            valid = np.isfinite(points).all(axis=1) & (points != 0).any(axis=1)
+            self.surface.update(xyz[valid], stamp.nanoseconds * 1e-9, (t.x, t.y, t.z), height_only=True)
+        elif self.cloth is None or diagnostics:
             grid, usable = self.surface.update(xyz, stamp.nanoseconds * 1e-9, (t.x, t.y, t.z))
         if self.cloth is not None:
             position = base.transform.translation

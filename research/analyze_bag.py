@@ -36,7 +36,7 @@ def timing(times):
                 median_ms=float(np.median(gaps)/1e6) if gaps.size and not resets else None)
 
 
-def cloud_stats(msg):
+def cloud_xyz(msg):
     n = msg.width * msg.height
     xyz = np.empty((0, 3))
     if n:
@@ -46,6 +46,12 @@ def cloud_stats(msg):
         grid = np.ndarray((msg.height, msg.width), dtype=dtype.newbyteorder('>' if msg.is_bigendian else '<'),
                           buffer=msg.data, strides=(msg.row_step, msg.point_step))
         xyz = np.stack([grid[k] for k in 'xyz'], axis=-1).reshape(-1, 3).astype(float)
+    return xyz
+
+
+def cloud_stats(msg):
+    xyz = cloud_xyz(msg)
+    n = len(xyz)
     finite = np.isfinite(xyz).all(axis=1)
     zero = (xyz == 0).all(axis=1)
     good = xyz[finite & ~zero]
@@ -57,19 +63,25 @@ def cloud_stats(msg):
                 max_m=float(ranges.max()) if len(good) else None)
 
 
-def analyze(path, motion=None):
+def messages(path, topics):
     reader = bag.SequentialReader()
     storage = {'.mcap': 'mcap', '.db3': 'sqlite3'}.get(path.suffix, '') if path.is_file() else ''
     reader.open(bag.StorageOptions(uri=str(path), storage_id=storage), bag.ConverterOptions('', ''))
     types = {}
     for meta in reader.get_all_topics_and_types():
-        if meta.name in TOPICS:
-            if meta.type != TOPICS[meta.name] or meta.serialization_format != 'cdr':
+        if meta.name in topics:
+            if meta.type != topics[meta.name] or meta.serialization_format != 'cdr':
                 raise ValueError(f'Unexpected type or serialization on {meta.name}: {meta.type}')
             types[meta.name] = get_message(meta.type)
     if not types:
         raise ValueError('No Offroad topics')
     reader.set_filter(bag.StorageFilter(topics=list(types)))
+    while reader.has_next():
+        topic, data, stamp = reader.read_next()
+        yield topic, deserialize_message(data, types[topic]), stamp
+
+
+def analyze(path, motion=None):
     tf = BufferCore(Duration(seconds=2**31))
     counts = Counter()
     clocks, received, scans, odom_times = [], [], [], []
@@ -77,9 +89,7 @@ def analyze(path, motion=None):
     previous = None
     commands = 0
     frames = Counter()
-    while reader.has_next():
-        topic, data, stamp = reader.read_next()
-        msg = deserialize_message(data, types[topic])
+    for topic, msg, stamp in messages(path, TOPICS):
         counts[topic] += 1
         if topic == '/clock':
             clocks.append(ns(msg.clock))
