@@ -77,6 +77,7 @@ class ClothMap:
             self.options['threshold'] = inflation_threshold
         self.inflate_unknown = inflate_unknown
         self.batch_sparse = batch_sparse
+        self.min_distance = 0.0
         self.history = None
         self.fragments = []
         self.offset = profile['csf_from_pcl2']['extra_params']['safe_all']
@@ -90,10 +91,20 @@ class ClothMap:
         config = yaml.safe_load(Path(path).read_text())
         if config['resolution'] != self.resolution:
             raise ValueError('EMC resolution differs from CSF')
+        self.min_distance = float(config.get('min_valid_distance', 0))
+        if not 0 <= self.min_distance < math.inf:
+            raise ValueError('Invalid minimum sensor distance')
         self.global_size = self.size
         self.size = round(config['map_length'] / self.resolution)
         self.center = np.zeros(2, dtype=int)
         self.memory = np.full((self.size, self.size), np.nan, np.float32)
+
+    def valid_returns(self, raw):
+        # Range is measured from the sensor, before transforming into odom.
+        valid = np.isfinite(raw).all(axis=1) & (raw != 0).any(axis=1)
+        if self.min_distance:
+            valid &= np.linalg.norm(raw, axis=1) >= self.min_distance
+        return valid
 
     def accumulate(self, confirmations=1, profile=''):
         from history_map import HistoryMap
@@ -170,7 +181,7 @@ class ClothMap:
         extent = self.params['lenght_view']
         # pointcloud_csf_base_layer.py kernel uses OR: only (0,0,0)
         # is a placeholder. Apply the same validity mask to both layers.
-        valid = np.isfinite(local).all(axis=1) & np.isfinite(raw).all(axis=1) & (raw != 0).any(axis=1)
+        valid = np.isfinite(local).all(axis=1) & self.valid_returns(raw)
         cloth_mask = valid & (np.abs(local) < [extent, extent, 1.7]).all(axis=1)
         if self.batch_sparse:
             if stamp_ns is None:

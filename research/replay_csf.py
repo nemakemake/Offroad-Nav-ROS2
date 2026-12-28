@@ -67,10 +67,13 @@ def observations(path, stats):
         yield stamp, raw, transform_points(raw, sensor), sensor.translation, base
 
 
+def cell(xy):
+    # nav2_msgs/CostmapMetaData carries a float32 resolution.
+    return tuple(np.floor((np.asarray(xy, dtype=float)[::-1] + HALF) / float(np.float32(STEP))).astype(int))
+
+
 def connected(cost, position, yaw, goal):
     # Approximate MBF padded footprint with cell centers and a one-cell margin.
-    def cell(xy):
-        return tuple(np.floor(np.asarray(xy)[::-1] / STEP + SIZE/2).astype(int))
     start, end = cell(position), cell(goal)
     if any(v < 0 or v >= SIZE for v in (*start, *end)):
         return None
@@ -104,7 +107,8 @@ def run(samples, out, scene, count, goal=None, roi=(-10., -10., 10., 10.), refer
         t, q = base.translation, base.rotation
         origin = np.array([t.x, t.y, t.z])
         yaw = np.arctan2(2*(q.w*q.z+q.x*q.y), 1-2*(q.y*q.y+q.z*q.z))
-        valid = np.isfinite(raw).all(axis=1) & (raw != 0).any(axis=1)
+        valid = maps['rolling'].valid_returns(raw)
+        short = np.isfinite(raw).all(axis=1) & (raw != 0).any(axis=1) & ~valid
         surface.update(world[valid], stamp/1e9, (sensor.x, sensor.y, sensor.z), height_only=True)
         for mode, mapper in maps.items():
             _, usable = mapper.update(world, raw, origin, stamp)
@@ -112,10 +116,14 @@ def run(samples, out, scene, count, goal=None, roi=(-10., -10., 10., 10.), refer
             before = mbf_costs(values + mapper.offset, mapper.thresholds)
             after, _ = mapper.mbf_layers(mapper.inflated)
             known = np.isfinite(values)
-            row = dict(stamp_ns=stamp, mode=mode, usable=int(usable), known=int(known.sum()),
+            row = dict(stamp_ns=stamp, short_returns=int(short.sum()), mode=mode, usable=int(usable), known=int(known.sum()),
                        coverage=float(known[region].mean()), lethal_before=int((before == 254).sum()),
                        lethal_after=int((after == 254).sum()))
             if goal is not None:
+                end = cell(goal)
+                inside = all(0 <= v < SIZE for v in end)
+                row['goal_cost_before'] = int(before[end]) if inside else None
+                row['goal_cost_after'] = int(after[end]) if inside else None
                 row['connected_before'] = connected(before, origin[:2], yaw, goal)
                 row['connected_after'] = connected(after, origin[:2], yaw, goal)
             if reference is not None:

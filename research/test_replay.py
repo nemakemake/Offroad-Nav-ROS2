@@ -103,3 +103,11 @@ def test_metrics(tmp_path):
     assert r['contacts'] == r['pauses'] == 1
     assert r['distance_m'] == r['arrival_s'] == 4
     assert len(list(tmp_path.glob('*.npz'))) == 4
+
+
+def test_sensor_range_and_goal_index():
+    from replay_csf import cell, make_map
+    assert cell((2.51, .01)) == (334, 350)
+    points = np.array([[0, 0, 0], [.499, 0, 0], [0, -.5, 0], [.4, .4, 0], [np.nan, 1, 0]])
+    for count in (0, 1):
+        assert make_map('easy', count).valid_returns(points).tolist() == [False, False, True, True, False]

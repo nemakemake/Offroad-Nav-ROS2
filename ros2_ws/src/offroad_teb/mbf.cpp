@@ -99,12 +99,12 @@ class GlobalPlanner : public mbf_simple_core::SimplePlanner {
     const int width = grid->getSizeInCellsX(), height = grid->getSizeInCellsY();
     const double res = grid->getResolution();
     const double ox = grid->getOriginX(), oy = grid->getOriginY();
-    const double x0 = (start.pose.position.x - ox) / res - .5;
-    const double y0 = (start.pose.position.y - oy) / res - .5;
-    const double x1 = (goal.pose.position.x - ox) / res - .5;
-    const double y1 = (goal.pose.position.y - oy) / res - .5;
-    if (x0 < 1 || y0 < 1 || x0 >= width-1 || y0 >= height-1) return Planning::INVALID_START;
-    if (x1 < 1 || y1 < 1 || x1 >= width-1 || y1 >= height-1) return Planning::INVALID_GOAL;
+    // AStarExpansion and GridPath truncate coordinates to cell indices.
+    // Use the cells actually validated above. Offset only on conversion back to world.
+    if (sx < 1 || sy < 1 || sx+1 >= grid->getSizeInCellsX() || sy+1 >= grid->getSizeInCellsY())
+      return Planning::INVALID_START;
+    if (gx < 1 || gy < 1 || gx+1 >= grid->getSizeInCellsX() || gy+1 >= grid->getSizeInCellsY())
+      return Planning::INVALID_GOAL;
     global_planner::QuadraticCalculator calculator(width, height);
     global_planner::AStarExpansion search(&calculator, width, height);
     global_planner::GridPath trace(&calculator);
@@ -119,12 +119,15 @@ class GlobalPlanner : public mbf_simple_core::SimplePlanner {
     for (int y = 0; y < height; ++y) costs[y*width] = costs[(y+1)*width-1] = 254;
     std::vector<float> potential(width*height);
     std::vector<std::pair<float, float>> path_cells;
-    const bool found = search.calculatePotentials(costs.data(), x0, y0, x1, y1,
+    const bool found = search.calculatePotentials(costs.data(), sx, sy, gx, gy,
                                                   width*height*2, potential.data());
-    search.clearEndpoint(costs.data(), potential.data(), gx, gy, 2);
     if (canceled_) return Planning::CANCELED;
-    if (!found || !trace.getPath(potential.data(), x0, y0, x1, y1, path_cells) || path_cells.empty()) {
+    if (!found || !trace.getPath(potential.data(), sx, sy, gx, gy, path_cells) || path_cells.empty()) {
       message = "A* could not connect start and goal";
+      message += found ? " (trace)" : " (expansion)";
+      message += " start=" + std::to_string(sx) + "," + std::to_string(sy)
+               + " goal=" + std::to_string(gx) + "," + std::to_string(gy)
+               + " goal_cost=" + std::to_string(costs[gy*width+gx]);
       return Planning::NO_PATH_FOUND;
     }
     for (auto it = path_cells.rbegin(); it != path_cells.rend(); ++it) {

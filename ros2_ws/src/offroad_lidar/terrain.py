@@ -330,7 +330,7 @@ class Terrain(Node):
         xyz = transform_points(points, tf.transform)
         diagnostics = self.elevation.get_subscription_count() > 0
         if self.accumulated:
-            valid = np.isfinite(points).all(axis=1) & (points != 0).any(axis=1)
+            valid = self.cloth.valid_returns(points)
             self.surface.update(xyz[valid], stamp.nanoseconds * 1e-9, (t.x, t.y, t.z), height_only=True)
         elif self.cloth is None or diagnostics:
             grid, usable = self.surface.update(xyz, stamp.nanoseconds * 1e-9, (t.x, t.y, t.z))
