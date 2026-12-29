@@ -1,0 +1,48 @@
+--- a/drive_first.py
++++ b/drive_first.py
+@@ -29,4 +29,25 @@
+  return pubs==['terrain'] and sorted(subs)==sorted(['rosbag2_recorder','_map_odom_odom_barakuda_MotionGraph_ros1_subscribe_twist','tf_path_audit'])
++def ages():
++ stamps = {
++  'cloud': d['ouster/points'].stamp,
++  'odom': d['imu/odometry'].header.stamp,
++  'tf': b.lookup_transform('odom','base_link',Time()).header.stamp,
++  'global': d['mbf_global_costmap'].metadata.update_time,
++  'local': d['mbf_local_costmap'].metadata.update_time,
++ }
++ clock = now()
++ return {k: clock-Time.from_msg(st).nanoseconds/1e9 for k,st in stamps.items()}
+ def fresh():
+- return all(abs(now()-Time.from_msg(st).nanoseconds/1e9)<.45 for st in [d['ouster/points'].stamp,d['imu/odometry'].header.stamp,b.lookup_transform('odom','base_link',Time()).header.stamp,*[d[k].metadata.update_time for k in ('mbf_global_costmap','mbf_local_costmap')]])
++ return all(abs(age)<.45 for age in ages().values())
++def trip(u,gap,last,start):
++ if not single():return 'cmd_vel_graph',{}
++ age=ages()
++ for name,value in age.items():
++  if not abs(value)<.45:return 'age_'+name,age
++ if gap<=.15:return 'clearance',age
++ if time.monotonic()-last>2:return 'no_progress',age
++ if time.monotonic()-start>20:return 'timeout',age
++ if abs(u.y)>.19:return 'lateral',age
++ if not -.14<u.x<2.65:return 'longitudinal',age
++ return None,age
+ def clearance():
+@@ -66,2 +87,3 @@
+ f=act.get_result_async();start=time.monotonic();last=start;best=-.032;ts=now();print('accepted',ts,flush=True)
++guard_event=None
+ try:
+@@ -73,6 +95,12 @@
+    if u.x>best+.035:best=u.x;last=time.monotonic()
+-   if not single() or not fresh() or gap<=.15 or time.monotonic()-last>2 or time.monotonic()-start>20 or abs(u.y)>.19 or not -.14<u.x<2.65:break
++   reason,age=trip(u,gap,last,start)
++   if reason:
++    guard_event=dict(reason=reason,clock=now(),ages_s=age,gap=gap,x=u.x,y=u.y)
++    break
+ finally:
+  if not f.done():
+-  print('cancel',flush=True);cancel=act.cancel_goal_async();rclpy.spin_until_future_complete(n,cancel,timeout_sec=1)
++  cancel=act.cancel_goal_async()
++  print('cancel',flush=True)
++  if guard_event:print('guard_trip',json.dumps(guard_event),flush=True)
++  rclpy.spin_until_future_complete(n,cancel,timeout_sec=1)
+   os.killpg(int(open(D+'/kit.pid').read()),signal.SIGINT)

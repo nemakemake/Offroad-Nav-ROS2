@@ -1,5 +1,6 @@
 """Probe the actual MBF GetPath plugin in a dedicated local simulation domain."""
 from array import array
+from contextlib import contextmanager
 import os
 import signal
 import subprocess
@@ -11,11 +12,10 @@ from mbf_msgs.action import GetPath
 from nav2_msgs.msg import Costmap
 from rclpy.action import ActionClient
 from rclpy.qos import DurabilityPolicy, QoSProfile
-from easy_rays import scan
 from replay_csf import HALF, SIZE, STEP, cell, make_map
 
 
-def request(node, client, publisher, costs):
+def request(node, client, publisher, costs, *, start=None, target=(2.51, .01)):
     grid = Costmap()
     grid.header.frame_id = 'odom'
     m = grid.metadata
@@ -38,8 +38,9 @@ def request(node, client, publisher, costs):
     for pose in (goal.start_pose, goal.target_pose):
         pose.header.frame_id = 'odom'
         pose.pose.orientation.w = 1.
-    goal.target_pose.pose.position.x = 2.51
-    goal.target_pose.pose.position.y = .01
+    if start is not None:
+        goal.start_pose.pose = start
+    goal.target_pose.pose.position.x, goal.target_pose.pose.position.y = target
     future = client.send_goal_async(goal)
     rclpy.spin_until_future_complete(node, future, timeout_sec=8)
     result = future.result().get_result_async()
@@ -47,11 +48,10 @@ def request(node, client, publisher, costs):
     return result.result().result
 
 
-def main():
+@contextmanager
+def planner():
     if os.getenv('ROS_AUTOMATIC_DISCOVERY_RANGE') != 'LOCALHOST' or not os.getenv('ROS_DOMAIN_ID'):
         raise RuntimeError('Use an isolated local domain')
-    raw, xyz = scan()
-    print('CPU hits', len(raw), flush=True)
     rclpy.init()
     node = rclpy.create_node('easy_plan_probe')
     pub = node.create_publisher(Costmap, '/mbf_global_costmap',
@@ -63,6 +63,19 @@ def main():
     try:
         if not client.wait_for_server(timeout_sec=15):
             raise TimeoutError('MBF')
+        yield node, client, pub
+    finally:
+        launch.send_signal(signal.SIGINT)
+        launch.wait(timeout=15)
+        node.destroy_node()
+        rclpy.try_shutdown()
+
+
+def main():
+    from easy_rays import scan
+    raw, xyz = scan()
+    print('CPU hits', len(raw), flush=True)
+    with planner() as (node, client, pub):
         for count in (0, 1):
             outcomes = []
             for case in ('clean', 'neighbor', 'blocked_goal', 'blocked', 'short'):
@@ -89,11 +102,6 @@ def main():
                         pt = pose.pose.position
                         assert costs[cell((pt.x, pt.y))] != 254
             assert outcomes == [0, 0, GetPath.Result.NO_PATH_FOUND, GetPath.Result.NO_PATH_FOUND, 0], outcomes
-    finally:
-        launch.send_signal(signal.SIGINT)
-        launch.wait(timeout=15)
-        node.destroy_node()
-        rclpy.try_shutdown()
 
 
 if __name__ == '__main__':

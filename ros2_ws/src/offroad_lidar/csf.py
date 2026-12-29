@@ -3,7 +3,7 @@ import math
 from pathlib import Path
 
 import numpy as np
-from scipy.ndimage import binary_dilation, minimum_filter
+from scipy.ndimage import binary_dilation, maximum_filter, minimum_filter
 import yaml
 
 from offroad_cloth import simulate
@@ -15,12 +15,23 @@ def inflate(layer, options, *, inflate_unknown=False):
     seeds = layer > options.get('threshold', .31)
     if not seeds.any():
         return layer.copy()
-    mask = binary_dilation(seeds, np.ones((width, width), bool),
-                           iterations=options.get('iterations', 1))
+    passes = options.get('iterations', 1)
     result = layer.copy()
-    # Optional costmap inflation policy. Never use missing cells as seeds.
+    if seeds.ndim == 2 and width % 2 and passes > 0:
+        # Repeated odd square dilations equal a single larger square. No
+        # cell outside the padded seed bounds can change, even across NaNs.
+        radius = (width // 2) * passes
+        rows = np.flatnonzero(seeds.any(axis=1))
+        cols = np.flatnonzero(seeds.any(axis=0))
+        region = np.s_[max(0, rows[0]-radius):rows[-1]+radius+1,
+                       max(0, cols[0]-radius):cols[-1]+radius+1]
+        mask = maximum_filter(seeds[region], 2*radius+1, mode='constant', cval=0)
+        view = result[region]
+    else:
+        mask = binary_dilation(seeds, np.ones((width, width), bool), iterations=passes)
+        view = result
     maximum = np.fmax if inflate_unknown else np.maximum
-    result[mask] = maximum(result[mask], options.get('inflation_cost', 1.))
+    view[mask] = maximum(view[mask], options.get('inflation_cost', 1.))
     return result
 
 

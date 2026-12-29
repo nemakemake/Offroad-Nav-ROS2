@@ -313,3 +313,19 @@ def test_snapshot(tmp_path):
     assert np.isnan(mapper.memory[:100]).all()
     mapper.move_to(np.array([100., 0.]))
     assert np.isnan(mapper.memory).all()
+
+
+@pytest.mark.parametrize('width,passes', [(3, 1), (5, 5), (5, 2), (7, 3), (4, 2)])
+@pytest.mark.parametrize('unknown', [False, True])
+def test_square_dilation_reference(width, passes, unknown):
+    from scipy.ndimage import binary_dilation
+    rng = np.random.default_rng(95930)
+    for seeds in ([], [(0, 0)], [(21, 33)], [(5, 10), (6, 12)], [(0, 33), (21, 0)]):
+        layer = rng.choice([.1, .31, np.nan, -1.], size=(22, 34)).astype('f')
+        for pos in seeds:
+            layer[pos] = .4
+        expected = layer.copy()
+        mask = binary_dilation(layer > .31, np.ones((width, width)), iterations=passes)
+        expected[mask] = (np.fmax if unknown else np.maximum)(expected[mask], .6)
+        options = dict(kernel_size=width, iterations=passes, inflation_cost=.6)
+        np.testing.assert_array_equal(inflate(layer, options, inflate_unknown=unknown), expected)

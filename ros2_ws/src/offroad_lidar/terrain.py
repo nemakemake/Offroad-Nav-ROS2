@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 from pathlib import Path
+from time import perf_counter_ns
+import os
 from array import array
 from ament_index_python.packages import get_package_share_directory
 from collections import deque
@@ -224,6 +226,7 @@ class Terrain(Node):
         self.costmaps = [self.create_publisher(Costmap, f'mbf_{layer}_costmap', qos)
                          for layer in ('global', 'local')]
         self.pending = deque(maxlen=10)
+        self.trace_latency = os.environ.get('OFFROAD_TRACE_LATENCY') == '1'
         self.last_map = None
         if self.navigation:
             self.limits = VelocityLimits(config / 'teb_default.yaml')
@@ -274,7 +277,7 @@ class Terrain(Node):
         self.velocity.publish(self.limits.apply(cmd) if enabled else Twist())
 
     def receive(self, cloud):
-        self.pending.append(cloud)
+        self.pending.append((cloud, perf_counter_ns()))
 
     def next_scan(self):
         # Wait for the matching TF without losing every scan to a delayed TF stream.
@@ -283,7 +286,7 @@ class Terrain(Node):
         while len(self.pending) > 2:
             self.pending.popleft()
         while self.pending:
-            cloud = self.pending[0]
+            cloud, received = self.pending[0]
             stamp = Time.from_msg(cloud.header.stamp)
             age = now - stamp
             if (self.last_scan is not None and stamp <= self.last_scan) or age > Duration(seconds=1):
@@ -303,7 +306,8 @@ class Terrain(Node):
                     self.pending.popleft()
                     continue
                 return None
-            return self.pending.popleft(), stamp, tf, base
+            self.pending.popleft()
+            return cloud, stamp, tf, base, received
         return None
 
     def process(self):
@@ -311,7 +315,8 @@ class Terrain(Node):
         scan = self.next_scan()
         if scan is None:
             return
-        cloud, stamp, tf, base = scan
+        cloud, stamp, tf, base, received = scan
+        ready = perf_counter_ns()
         try:
             raw = point_cloud2.read_points(cloud, field_names=['x', 'y', 'z'])
         except (AssertionError, ValueError, TypeError, KeyError, IndexError) as exc:
@@ -329,6 +334,7 @@ class Terrain(Node):
         t = tf.transform.translation
         xyz = transform_points(points, tf.transform)
         diagnostics = self.elevation.get_subscription_count() > 0
+        mapped = perf_counter_ns()
         if self.accumulated:
             valid = self.cloth.valid_returns(points)
             self.surface.update(xyz[valid], stamp.nanoseconds * 1e-9, (t.x, t.y, t.z), height_only=True)
@@ -344,6 +350,7 @@ class Terrain(Node):
                 self.surface.mark_footprint(local, base.transform)
             msg.data = array('b', local.tobytes())
             self.local_publisher.publish(msg)
+        computed = perf_counter_ns()
         if any(pub.get_subscription_count() for pub in self.costmaps):
             if self.cloth is None:
                 costs = np.where(grid < 0, 255, np.where(grid == 100, 254, 0)).astype(np.uint8)
@@ -366,6 +373,12 @@ class Terrain(Node):
                     cm.metadata.origin.position.y = float(y)
                 cm.data = array('B', values.tobytes())
                 pub.publish(cm)
+            if self.trace_latency:
+                sent = perf_counter_ns()
+                self.get_logger().info(
+                    f'map_trace stamp_ns={stamp.nanoseconds} queue_tf_ns={ready-received} '
+                    f'decode_transform_ns={mapped-ready} mapping_ns={computed-mapped} '
+                    f'costmaps_ns={sent-computed} total_ns={sent-received}')
         if diagnostics:
             self.elevation.publish(self.surface.cloud(msg.header, grid))
         if usable:
