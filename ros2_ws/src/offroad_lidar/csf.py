@@ -59,8 +59,34 @@ def occupancy(layer, thresholds=DEFAULT_COSTS):
     return result
 
 
+class Stability:
+    """Experimental stop rule on projected cells before temporal fusion."""
+
+    def __init__(self, rows, cols, top, offset, lethal, seed):
+        self.rows, self.cols, self.top = rows, cols, top
+        self.offset, self.lethal, self.seed = offset, lethal, seed
+        self.previous = None
+        self.streak = self.steps = 0
+        self.reason = 'limit'
+
+    def __call__(self, steps, surface):
+        delta = (self.top - surface[self.rows, self.cols]) + self.offset
+        if self.previous is not None and steps - self.steps == 20 and delta.size:
+            old = self.previous
+            stable = (100 * np.count_nonzero(np.abs(delta-old) > .01) <= delta.size
+                      and np.isfinite(delta).all() and np.isfinite(old).all()
+                      and np.array_equal(delta >= self.lethal, old >= self.lethal)
+                      and np.array_equal(delta > self.seed, old > self.seed))
+            self.streak = self.streak + 1 if stable else 0
+        self.previous, self.steps = delta, steps
+        if self.streak >= 2:
+            self.reason = 'stable'
+            return True
+        return False
+
+
 class ClothMap:
-    def __init__(self, path, size, resolution, *, iterations=0, local_passes=0, fill_gaps=False,
+    def __init__(self, path, size, resolution, *, iterations=0, adaptive=False, local_passes=0, fill_gaps=False,
                  thresholds=DEFAULT_COSTS, inflation_threshold=None, batch_sparse=False, inflate_unknown=False, gap_iterations=0):
         profile = yaml.safe_load(Path(path).read_text())
         self.gap_filter = profile['min_filter']['extra_params'] if fill_gaps else None
@@ -71,6 +97,12 @@ class ClothMap:
         self.params = profile['csf_segmentation_gpu']
         if type(iterations) is not int or not 0 <= iterations <= 1000:
             raise ValueError('csf_iterations must be an integer from 0 to 1000')
+        self.adaptive = adaptive
+        self.stop = None
+        if adaptive:
+            if self.params['csf_bSloopSmooth'] or (iterations and iterations < 140):
+                raise ValueError('Adaptive CSF requires unsmoothed cloth and a cap of at least 140')
+            iterations = iterations or 1000  # Integrator clamps to the original fall limit.
         if iterations:
             # Original parameter spelling in pointcloud_csf_segmentation_gpu.py.
             self.params['csf_interations'] = iterations
@@ -126,6 +158,7 @@ class ClothMap:
         return inflate(data + self.offset, self.options, inflate_unknown=self.inflate_unknown)
 
     def reset(self):
+        self.stop = None
         self.memory.fill(np.nan)
         self.fragments.clear()
         if self.history:
@@ -187,6 +220,7 @@ class ClothMap:
         # The fusion kernels work in odometry axes relative to base_link.
         if hasattr(self, 'center'):
             self.move_to(base[:2])
+        self.stop = None
         center = getattr(self, 'center', 0)
         local = (xyz - base).astype(np.float32)
         extent = self.params['lenght_view']
@@ -233,10 +267,6 @@ class ClothMap:
                     break
                 low = minimum_filter(highest, 2 * radius + 1, mode='constant', cval=np.inf)
                 highest[~occupied] = low[~occupied]
-        cloth = simulate(highest, points[:, 2].min(), self.params['csf_time_step'],
-                         self.params['csf_rigidness'], self.params['csf_interations'],
-                         self.params['csf_bSloopSmooth'])
-
         # pointcloud_csf_base_layer.py takes the highest return in a 20 m square.
         mask = valid & (np.abs(local) < [10., 10., 2.]).all(axis=1)
         bins = np.floor(xyz[mask, :2] / self.resolution + self.size / 2).astype(int) - center
@@ -253,6 +283,15 @@ class ClothMap:
                    (cols >= ox) & (cols < ox + width))
         rows, cols = rows[overlap], cols[overlap]
         local_cost = np.full_like(self.memory, np.nan)
+        args = (highest, points[:, 2].min(), self.params['csf_time_step'],
+                self.params['csf_rigidness'], self.params['csf_interations'],
+                self.params['csf_bSloopSmooth'])
+        if self.adaptive:
+            self.stop = Stability(rows - oy, cols - ox, top[rows, cols], self.offset,
+                                  self.thresholds[2], self.options.get('threshold', .31))
+            cloth = simulate(*args, self.stop)
+        else:
+            cloth = simulate(*args)
         surface = cloth[rows - oy, cols - ox]
         local_cost[rows, cols] = top[rows, cols] - surface
         known = np.isfinite(local_cost)

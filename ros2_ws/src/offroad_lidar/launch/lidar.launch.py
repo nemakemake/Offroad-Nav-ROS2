@@ -39,6 +39,7 @@ def generate_launch_description():
         'scene': scene,
         'mbf_local_passes': ParameterValue(LaunchConfiguration('mbf_local_passes'), value_type=int),
         'csf_fill_gaps': ParameterValue(LaunchConfiguration('csf_fill_gaps'), value_type=bool),
+        'csf_adaptive': ParameterValue(LaunchConfiguration('csf_adaptive'), value_type=bool),
         'csf_iterations': ParameterValue(LaunchConfiguration('csf_iterations'), value_type=int),
         'navigation': ParameterValue(navigation, value_type=bool),
     }
@@ -62,8 +63,9 @@ def generate_launch_description():
         DeclareLaunchArgument('mbf_inflation', default_value='costmap', choices=['costmap', 'legacy']),
         DeclareLaunchArgument('mbf_local_passes', default_value='0', choices=['0', '1', '2']),
         DeclareLaunchArgument('csf_fill_gaps', default_value='false', choices=['true', 'false']),
+        DeclareLaunchArgument('csf_adaptive', default_value='false', choices=['true', 'false']),
         DeclareLaunchArgument('csf_iterations', default_value='0',
-                              description='0 uses the original scene setting, 1..1000 overrides CSF steps'),
+                              description='Fixed steps (0: scene default), or adaptive cap (0: original fall limit, otherwise 140..1000)'),
         DeclareLaunchArgument('navigation', default_value='true'),
         DeclareLaunchArgument('rviz', default_value='false'),
         SetParameter(name='use_sim_time', value=ParameterValue(

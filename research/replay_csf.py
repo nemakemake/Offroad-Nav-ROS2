@@ -23,8 +23,9 @@ SIZE, STEP = 668, .15
 HALF = SIZE * STEP / 2
 
 
-def make_map(scene, count):
-    mapper = ClothMap(CONFIG / f'emc_plugin_config_{scene}.yaml', SIZE, STEP)
+def make_map(scene, count, *, adaptive=False, iterations=0):
+    mapper = ClothMap(CONFIG / f'emc_plugin_config_{scene}.yaml', SIZE, STEP,
+                      adaptive=adaptive, iterations=iterations)
     mapper.enable_window(CONFIG / 'emc_core_param.yaml')
     mapper.use_global_radius(CONFIG / 'costmap_global.yaml')
     if count:
@@ -90,7 +91,8 @@ def connected(cost, position, yaw, goal):
     return bool(regions[start] and regions[start] == regions[end])
 
 
-def run(samples, out, scene, count, goal=None, roi=(-10., -10., 10., 10.), reference=None):
+def run(samples, out, scene, count, goal=None, roi=(-10., -10., 10., 10.), reference=None,
+        *, adaptive=False, iterations=0):
     out.mkdir(parents=True, exist_ok=False)
     xmin, ymin, xmax, ymax = roi
     axis = (np.arange(SIZE) + .5 - SIZE/2)*STEP
@@ -99,7 +101,8 @@ def run(samples, out, scene, count, goal=None, roi=(-10., -10., 10., 10.), refer
         raise ValueError('Invalid odom ROI')
     if reference is not None and reference.shape != region.shape:
         raise ValueError('Reference must match odom raster')
-    maps = {'rolling': make_map(scene, 0), 'accumulated': make_map(scene, count)}
+    maps = {mode: make_map(scene, confirmations, adaptive=adaptive, iterations=iterations)
+            for mode, confirmations in [('rolling', 0), ('accumulated', count)]}
     surface = ElevationMap(SIZE, STEP, .22)
     rows = []
     previous = {}
@@ -119,6 +122,9 @@ def run(samples, out, scene, count, goal=None, roi=(-10., -10., 10., 10.), refer
             row = dict(stamp_ns=stamp, short_returns=int(short.sum()), mode=mode, usable=int(usable), known=int(known.sum()),
                        coverage=float(known[region].mean()), lethal_before=int((before == 254).sum()),
                        lethal_after=int((after == 254).sum()))
+            if adaptive:
+                row['csf_steps'] = mapper.stop.steps if mapper.stop else 0
+                row['csf_reason'] = mapper.stop.reason if mapper.stop else 'skipped'
             if goal is not None:
                 end = cell(goal)
                 inside = all(0 <= v < SIZE for v in end)
@@ -171,6 +177,8 @@ if __name__ == '__main__':
     parser.add_argument('bag', type=Path)
     parser.add_argument('output', type=Path)
     parser.add_argument('--scene', choices=['easy','medium','hard'], default='easy')
+    parser.add_argument('--csf-adaptive', action='store_true')
+    parser.add_argument('--csf-iterations', type=int, default=0)
     parser.add_argument('--clear', type=int, default=3, choices=range(1, 256), metavar='N')
     parser.add_argument('--goal', nargs=2, type=float)
     parser.add_argument('--roi', nargs=4, type=float, default=(-10., -10., 10., 10.))
@@ -178,7 +186,9 @@ if __name__ == '__main__':
     args = parser.parse_args()
     stats = dict(missing_tf=0, repeated_or_zero=0)
     rows = run(observations(args.bag, stats), args.output, args.scene, args.clear, args.goal,
-               args.roi, np.load(args.reference) if args.reference else None)
-    stats.update(scene=args.scene, clear=args.clear, goal=args.goal, roi=args.roi, scans=len(rows)//2)
+               args.roi, np.load(args.reference) if args.reference else None,
+               adaptive=args.csf_adaptive, iterations=args.csf_iterations)
+    stats.update(scene=args.scene, adaptive=args.csf_adaptive, iterations=args.csf_iterations,
+                 clear=args.clear, goal=args.goal, roi=args.roi, scans=len(rows)//2)
     (args.output / 'run.json').write_text(json.dumps(stats, indent=2))
     print(stats)

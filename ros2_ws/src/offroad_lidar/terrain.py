@@ -157,11 +157,12 @@ class Terrain(Node):
         backend = self.declare_parameter('backend', 'nav2').value
         inflation = self.declare_parameter('mbf_inflation', 'costmap').value
         iterations = self.declare_parameter('csf_iterations', 0).value
+        adaptive = self.declare_parameter('csf_adaptive', False).value
         passes = self.declare_parameter('mbf_local_passes', 0).value
         if passes and (backend != 'mbf' or scene == 'baseline'):
             raise ValueError('Local CSF inflation requires MBF and a CSF scene')
         fill_gaps = self.declare_parameter('csf_fill_gaps', False).value
-        if scene == 'baseline' and (iterations or fill_gaps):
+        if scene == 'baseline' and (iterations or fill_gaps or adaptive):
             raise ValueError('baseline does not use CSF')
         mode = self.declare_parameter('map_mode', 'rolling').value
         confirmations = self.declare_parameter('clear_observations', 1).value
@@ -186,7 +187,7 @@ class Terrain(Node):
             unknown = self.declare_parameter('inflate_unknown', False).value
             batch = self.declare_parameter('csf_batch_sparse', False).value
             self.cloth = ClothMap(config / f'emc_plugin_config_{scene}.yaml',
-                                  self.surface.size, self.surface.resolution, iterations=iterations,
+                                  self.surface.size, self.surface.resolution, iterations=iterations, adaptive=adaptive,
                                   local_passes=passes, fill_gaps=fill_gaps,
                                   thresholds=thresholds, inflation_threshold=seed, batch_sparse=batch,
                                   inflate_unknown=unknown, gap_iterations=gap_iterations)
@@ -344,6 +345,10 @@ class Terrain(Node):
             position = base.transform.translation
             origin = np.array([position.x, position.y, position.z])
             grid, usable = self.cloth.update(xyz, points, origin, stamp.nanoseconds)
+            if self.trace_latency and self.cloth.stop is not None:
+                stop = self.cloth.stop
+                self.get_logger().info(
+                    f'csf_trace stamp_ns={stamp.nanoseconds} steps={stop.steps} reason={stop.reason}')
         if self.local_publisher is not None and self.local_publisher.get_subscription_count():
             local = grid.copy() if self.cloth is None else self.cloth.local_grid()
             if usable:

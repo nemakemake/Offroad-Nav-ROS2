@@ -329,3 +329,47 @@ def test_square_dilation_reference(width, passes, unknown):
         expected[mask] = (np.fmax if unknown else np.maximum)(expected[mask], .6)
         options = dict(kernel_size=width, iterations=passes, inflation_cost=.6)
         np.testing.assert_array_equal(inflate(layer, options, inflate_unknown=unknown), expected)
+
+
+@pytest.mark.parametrize('scene', ['easy', 'medium'])
+@pytest.mark.parametrize('grade', [-.15, 0., .15])
+@pytest.mark.parametrize('wall', [False, True])
+def test_adaptive_ramps(scene, grade, wall):
+    model = ClothMap(CONFIG / f'emc_plugin_config_{scene}.yaml', 668, .15, adaptive=True)
+    model.enable_window(CONFIG / 'emc_core_param.yaml')
+    pts = scan(grade, wall)
+    model.update(pts, pts, np.zeros(3))
+    assert 140 <= model.stop.steps <= 741
+    assert model.stop.reason in ('stable', 'limit')
+    _, local = model.mbf_layers()
+    assert local[100, 113] == (254 if wall else 0)
+    assert local[100, 106] == 255
+    model.update(pts[:20], pts[:20], np.zeros(3))
+    assert model.stop is None
+
+
+def test_stability_checks_every_projected_cell():
+    from csf import Stability
+    ids = np.arange(100)
+    stop = Stability(ids, ids, np.zeros(100), 0., .30, .31)
+    cloth = np.zeros((100, 100))
+    assert not stop(100, cloth)
+    assert not stop(120, cloth)
+    cloth[0, 0] = -.305
+    assert not stop(140, cloth)
+    cloth[0, 0] = -.315
+    assert not stop(160, cloth)
+    assert not stop(180, cloth)
+    assert stop(200, cloth)
+
+
+def test_adaptive_limits_and_original_physical_cap():
+    with pytest.raises(ValueError):
+        ClothMap(CONFIG/'emc_plugin_config_easy.yaml', 668, .15, adaptive=True, iterations=120)
+    with pytest.raises(ValueError):
+        ClothMap(CONFIG/'emc_plugin_config_hard.yaml', 668, .15, adaptive=True)
+    grid = np.zeros((4, 4), dtype='f')
+    steps = []
+    actual = simulate(grid, 0., .3, 6, 1000, False, lambda n, z: steps.append(n) or False)
+    assert steps[-1] == 741
+    np.testing.assert_array_equal(actual, simulate(grid, 0., .3, 6, 741, False))

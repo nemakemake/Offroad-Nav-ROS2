@@ -34,6 +34,7 @@ def main():
     parser.add_argument('--inflate-unknown', action='store_true')
     parser.add_argument('--sparse', action='store_true')
     parser.add_argument('--grade', type=int, default=0, choices=(-15, -10, -5, 0, 5, 10, 15))
+    parser.add_argument('--csf-adaptive', action='store_true')
     parser.add_argument('--csf-iterations', type=int, default=0)
     parser.add_argument('--record', type=Path)
     parser.add_argument('--backend', choices=['nav2', 'mbf'], default='mbf')
@@ -42,6 +43,8 @@ def main():
     args = parser.parse_args()
     if (args.inputs or args.cancel_route or args.course in ('blocked', 'long', 'stuck')) and args.backend != 'mbf':
         parser.error('This test requires MBF')
+    if args.csf_adaptive and (args.scene not in ('easy', 'medium') or 0 < args.csf_iterations < 140):
+        parser.error('Adaptive CSF requires easy or medium with cap >= 140')
     if not 0 <= args.csf_iterations <= 1000 or (args.csf_iterations and args.scene == 'baseline'):
         parser.error('Invalid CSF iteration setting for this scene')
     if args.gap_iterations and not args.csf_fill_gaps:
@@ -82,6 +85,7 @@ def main():
             f'csf_batch_sparse:={str(args.sparse).lower()}',
             *(['free_space_threshold:=0.10', 'inscribed_inflation_obstacle_threshold:=0.14',
                'lethal_obstacle_threshold:=0.15', 'csf_inflation_threshold:=0.15'] if args.low_wall else []),
+            f'csf_adaptive:={str(args.csf_adaptive).lower()}',
             f'csf_iterations:={args.csf_iterations}',
             f'mbf_inflation:={args.mbf_inflation}', f'rviz:={str(args.rviz).lower()}']))
         flags = [f'--{key}' for key in ('isolated', 'inputs', 'obstacle', 'waypoints', 'cancel', 'detour', 'route', 'dome', 'freeze', 'trace') if getattr(args, key)]

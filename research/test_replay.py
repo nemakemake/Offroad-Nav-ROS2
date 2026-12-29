@@ -111,3 +111,13 @@ def test_sensor_range_and_goal_index():
     points = np.array([[0, 0, 0], [.499, 0, 0], [0, -.5, 0], [.4, .4, 0], [np.nan, 1, 0]])
     for count in (0, 1):
         assert make_map('easy', count).valid_returns(points).tolist() == [False, False, True, True, False]
+
+
+def test_adaptive_return(tmp_path):
+    path = tmp_path / 'adaptive'
+    return_bag(path)
+    rows = run(observations(path, {}), tmp_path/'output', 'easy', 1,
+               adaptive=True, iterations=240)
+    assert len(rows) == 6
+    assert all(140 <= row['csf_steps'] <= 240 for row in rows)
+    assert all(row['csf_reason'] in ('stable', 'limit') for row in rows)

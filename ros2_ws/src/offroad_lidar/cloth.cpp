@@ -1,5 +1,6 @@
 // CPU translation of fusion/csf_gpu.py in the bundled elevation_mapping_cupy.
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <vector>
 #include <pybind11/numpy.h>
@@ -7,7 +8,8 @@
 namespace py = pybind11;
 
 py::array_t<float> simulate(py::array_t<float, py::array::c_style> heights,
-                            float minimum_z, float time_step, int rigidness, int iterations, bool smooth) {
+                            float minimum_z, float time_step, int rigidness, int iterations, bool smooth,
+                            py::object checkpoint) {
     if (heights.ndim() != 2 || heights.size() == 0 || heights.size() > 1000000 ||
         !(time_step > 0 && time_step <= 1) || rigidness <= 0 ||
         iterations < 1 || iterations > 1000) {
@@ -36,31 +38,40 @@ py::array_t<float> simulate(py::array_t<float, py::array::c_style> heights,
     };
     // Empty cells without occupied neighbours all follow the same free fall.
     // They never contribute to a spring. Materialize them before smoothing.
-    std::vector<int> active;
+    // Geometry is immutable. Keep the original accumulation order of springs.
+    struct Node {
+        int index;
+        std::array<int, 4> springs;
+        int degree;
+    };
+    std::vector<Node> active;
     std::vector<int> empty;
     for (int i = 0; i < count; ++i) {
-        bool connected = std::isfinite(ground[i]);
-        neighbours(i, [&](int j) { connected |= std::isfinite(ground[j]); });
-        if (connected) active.push_back(i);
+        Node node{i, {}, 0};
+        neighbours(i, [&](int j) {
+            if (std::isfinite(ground[j])) node.springs[node.degree++] = j;
+        });
+        if (node.degree || std::isfinite(ground[i])) active.push_back(node);
         else empty.push_back(i);
     }
     float free_z = initial;
     float free_previous = initial;
     const int limit = std::min<double>(iterations, std::round(4.0 / std::abs(gravity * std::pow(time_step, 3))));
+    const bool adaptive = !checkpoint.is_none();
+    if (adaptive && smooth) throw py::value_error("Adaptive CSF requires unsmoothed cloth");
     for (int step = 0; step < limit; ++step) {
         const float free_next = free_z + 0.01 * (free_z - free_previous)
                               + gravity * time_step * time_step * time_step;
         free_previous = free_z;
         free_z = free_next;
-        for (int i : active) {
-            if (fixed[i]) continue;
+        for (const auto& node : active) {
+            const int i = node.index;
             float force = 0;
-            int adjacent = 0;
-            neighbours(i, [&](int j) {
-                if (!std::isfinite(ground[j])) return;
+            const int adjacent = node.degree;
+            for (int k = 0; k < adjacent; ++k) {
+                const int j = node.springs[k];
                 force += (cloth[j] - cloth[i]) * stiffness * (fixed[j] ? 1.f : ratio);
-                ++adjacent;
-            });
+            }
             const float velocity = (gravity + adjacent * force) * time_step * time_step;
             float candidate = cloth[i] + 0.01 * (cloth[i] - previous[i]) + velocity * time_step;
             if (candidate <= -ground[i]) {
@@ -70,9 +81,26 @@ py::array_t<float> simulate(py::array_t<float, py::array::c_style> heights,
             next[i] = candidate < previous[i] ? candidate : cloth[i];
             previous[i] = cloth[i];
         }
-        for (int i : active) {
+        // A contact is permanent. Fixed nodes remain readable by their springs.
+        size_t remaining = 0;
+        for (size_t k = 0; k < active.size(); ++k) {
+            const int i = active[k].index;
             fixed[i] = contacts[i];
             cloth[i] = next[i];
+            if (!fixed[i]) {
+                if (remaining != k) active[remaining] = active[k];
+                ++remaining;
+            }
+        }
+        active.resize(remaining);
+        // Supply a separate snapshot in world Z; the integrator stays untouched.
+        const int steps = step + 1;
+        if (adaptive && (steps == limit || (steps >= 100 && steps % 20 == 0))) {
+            for (int i : empty) cloth[i] = free_z;
+            py::array_t<float> snapshot({static_cast<int>(heights.shape(0)), width});
+            auto* z = snapshot.mutable_data();
+            for (int i = 0; i < count; ++i) z[i] = -cloth[i];
+            if (checkpoint(steps, snapshot).cast<bool>()) break;
         }
     }
     for (int i : empty) cloth[i] = free_z;
@@ -92,5 +120,7 @@ py::array_t<float> simulate(py::array_t<float, py::array::c_style> heights,
 }
 
 PYBIND11_MODULE(offroad_cloth, module) {
-    module.def("simulate", &simulate);
+    module.def("simulate", &simulate, py::arg("heights"), py::arg("minimum_z"),
+               py::arg("time_step"), py::arg("rigidness"), py::arg("iterations"),
+               py::arg("smooth"), py::arg("checkpoint") = py::none());
 }
