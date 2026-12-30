@@ -165,6 +165,7 @@ class Terrain(Node):
         if scene == 'baseline' and (iterations or fill_gaps or adaptive):
             raise ValueError('baseline does not use CSF')
         mode = self.declare_parameter('map_mode', 'rolling').value
+        clear_boundary = self.declare_parameter('csf_clear_boundary', False).value
         confirmations = self.declare_parameter('clear_observations', 1).value
         load_path = self.declare_parameter('load_map', '').value
         save_path = self.declare_parameter('save_map', '').value
@@ -172,7 +173,7 @@ class Terrain(Node):
         if mode not in ('rolling', 'accumulated') or (self.accumulated and
                 (backend != 'mbf' or scene == 'baseline')):
             raise ValueError('Accumulation requires MBF with a CSF scene')
-        if not self.accumulated and (load_path or save_path or confirmations != 1):
+        if not self.accumulated and (load_path or save_path or clear_boundary or confirmations != 1):
             raise ValueError('Select map_mode:=accumulated for persistence or confirmation')
         self.cloth = None
         if scene != 'baseline':
@@ -196,7 +197,7 @@ class Terrain(Node):
             if backend == 'mbf' and inflation == 'costmap':
                 self.cloth.use_global_radius(config / 'costmap_global.yaml')
         if self.accumulated:
-            self.cloth.accumulate(confirmations, scene)
+            self.cloth.accumulate(confirmations, scene, clear_boundary=clear_boundary)
             if load_path:
                 self.cloth.history.load(load_path, self.surface)
                 self.cloth.history.restore(self.cloth.center, self.cloth.memory)
@@ -277,26 +278,41 @@ class Terrain(Node):
         enabled = self.command_enabled and self.last_map is not None
         self.velocity.publish(self.limits.apply(cmd) if enabled else Twist())
 
+    def scan_event(self, event, cloud=None):
+        if self.trace_latency:
+            stamp = Time.from_msg(cloud.header.stamp).nanoseconds if cloud is not None else -1
+            self.get_logger().info(
+                f'scan_trace event={event} stamp_ns={stamp} ros_ns={self.get_clock().now().nanoseconds} '
+                f'steady_ns={perf_counter_ns()} pending={len(self.pending)}')
+
     def receive(self, cloud):
-        self.pending.append((cloud, perf_counter_ns()))
+        received = perf_counter_ns()
+        if len(self.pending) == self.pending.maxlen:
+            self.scan_event('overflow', self.pending[0][0])
+        self.pending.append((cloud, received))
+        self.scan_event('received', cloud)
 
     def next_scan(self):
         # Wait for the matching TF without losing every scan to a delayed TF stream.
         now = self.get_clock().now()
         # Keep a spare scan for delayed TF, but avoid processing a one-second backlog.
         while len(self.pending) > 2:
+            self.scan_event('backlog', self.pending[0][0])
             self.pending.popleft()
         while self.pending:
             cloud, received = self.pending[0]
             stamp = Time.from_msg(cloud.header.stamp)
             age = now - stamp
             if (self.last_scan is not None and stamp <= self.last_scan) or age > Duration(seconds=1):
+                self.scan_event('expired' if age > Duration(seconds=1) else 'duplicate', cloud)
                 self.pending.popleft()
                 continue
             if stamp > now:
                 if stamp - now > Duration(seconds=1):
+                    self.scan_event('future_drop', cloud)
                     self.pending.popleft()
                     continue
+                self.scan_event('wait_clock', cloud)
                 return None
             try:
                 tf = self.buffer.lookup_transform('odom', cloud.header.frame_id, stamp)
@@ -304,9 +320,12 @@ class Terrain(Node):
             except TransformException as exc:
                 self.get_logger().warning(str(exc), throttle_duration_sec=5)
                 if age > Duration(seconds=.25):
+                    self.scan_event('tf_drop', cloud)
                     self.pending.popleft()
                     continue
+                self.scan_event('wait_tf', cloud)
                 return None
+            self.scan_event('ready', cloud)
             self.pending.popleft()
             return cloud, stamp, tf, base, received
         return None

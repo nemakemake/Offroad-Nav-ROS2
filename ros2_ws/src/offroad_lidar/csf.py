@@ -149,9 +149,13 @@ class ClothMap:
             valid &= np.linalg.norm(raw, axis=1) >= self.min_distance
         return valid
 
-    def accumulate(self, confirmations=1, profile=''):
+    def accumulate(self, confirmations=1, profile='', *, clear_boundary=False):
         from history_map import HistoryMap
-        self.history = HistoryMap(self.global_size, self.resolution, confirmations, profile)
+        if clear_boundary and confirmations < 3:
+            raise ValueError('Boundary clearing requires at least three observations')
+        self.clear_boundary = clear_boundary
+        self.history = HistoryMap(self.global_size, self.resolution, confirmations,
+                                  profile + (':boundary' if clear_boundary else ''))
 
     def global_cost(self):
         data = self.history.residual if self.history else self.memory
@@ -296,6 +300,13 @@ class ClothMap:
         local_cost[rows, cols] = top[rows, cols] - surface
         known = np.isfinite(local_cost)
         boundary = known & binary_dilation(~known)
+        if self.history and self.clear_boundary:
+            # Feed measured free evidence to HistoryMap before the boundary
+            # maximum can erase it. MinFilter-filled cloth nodes do not count.
+            supported = np.zeros_like(known)
+            supported[rows, cols] = occupied[rows - oy, cols - ox]
+            boundary &= ~(supported & (local_cost + self.offset <= self.thresholds[0])
+                          & (self.memory + self.offset >= self.thresholds[2]))
         local_cost[boundary] = np.fmax(local_cost[boundary], self.memory[boundary])
         if self.history:
             self.history.observe(self.center, local_cost, stamp_ns, self.offset, self.thresholds)

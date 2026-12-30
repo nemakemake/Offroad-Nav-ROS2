@@ -373,3 +373,58 @@ def test_adaptive_limits_and_original_physical_cap():
     actual = simulate(grid, 0., .3, 6, 1000, False, lambda n, z: steps.append(n) or False)
     assert steps[-1] == 741
     np.testing.assert_array_equal(actual, simulate(grid, 0., .3, 6, 741, False))
+
+
+@pytest.mark.parametrize('enabled', [False, True])
+def test_boundary_free_requires_three_measured_scans(enabled):
+    mapper = history_mapper()
+    mapper.accumulate(3, 'easy', clear_boundary=enabled)
+    x, y = np.meshgrid(1.51 + .15*np.arange(14), 1.51 + .15*np.arange(14))
+    points = np.column_stack((x.ravel(), y.ravel(), np.zeros(x.size)))
+
+    def frame(t, z):
+        cloud = points.copy()
+        cloud[0, 2] = z
+        if np.isnan(z):
+            cloud = cloud[1:]
+        with patch('csf.simulate', side_effect=lambda h, *args: np.zeros_like(h)):
+            mapper.update(cloud, cloud, np.zeros(3), t)
+        return mapper.mbf_layers()[1][110, 110]
+
+    assert frame(1, .5) == 254
+    assert frame(2, 0.) == frame(2, 0.) == 254
+    assert frame(3, np.nan) == 254
+    assert frame(4, 0.) == 254
+    assert frame(5, .5) == 254
+    assert frame(6, 0.) == frame(7, 0.) == 254
+    assert frame(8, 0.) == (0 if enabled else 254)
+    assert frame(9, .5) == 254
+
+
+@pytest.mark.parametrize('grade', [-.15, 0., .15])
+def test_boundary_mode_keeps_measured_wall(grade):
+    mapper = ClothMap(CONFIG/'emc_plugin_config_easy.yaml', 668, .15, adaptive=True)
+    mapper.enable_window(CONFIG/'emc_core_param.yaml')
+    with pytest.raises(ValueError):
+        mapper.accumulate(2, 'easy', clear_boundary=True)
+    mapper.accumulate(3, 'easy', clear_boundary=True)
+    for t in range(1, 6):
+        cloud = scan(grade, True, seed=t)
+        mapper.update(cloud, cloud, np.zeros(3), t)
+        assert mapper.mbf_layers()[1][100, 113] == 254
+
+
+def test_gap_fill_is_not_direct_boundary_evidence():
+    model = ClothMap(CONFIG/'emc_plugin_config_easy.yaml', 668, .15, fill_gaps=True)
+    model.enable_window(CONFIG/'emc_core_param.yaml')
+    model.accumulate(3, 'easy', clear_boundary=True)
+    # The second column maps to grid index 112 but cloth index 1, leaving
+    # projected cloth index 2 empty. MinFilter can fill it, a return cannot.
+    x, y = np.meshgrid([1.64, 1.81, *np.arange(2.11, 4., .15)], 1.51+.15*np.arange(14))
+    points = np.column_stack((x.ravel(), y.ravel(), np.zeros(x.size)))
+    for stamp in range(1, 6):
+        points[1, 2] = .5 if stamp == 1 else 0
+        with patch('csf.simulate', side_effect=lambda h, *args: np.zeros_like(h)) as simulate:
+            model.update(points, points, np.zeros(3), stamp)
+            assert np.isfinite(simulate.call_args.args[0][0, 2])
+        assert model.mbf_layers()[1][110, 112] == 254

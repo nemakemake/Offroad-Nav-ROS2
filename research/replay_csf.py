@@ -23,13 +23,13 @@ SIZE, STEP = 668, .15
 HALF = SIZE * STEP / 2
 
 
-def make_map(scene, count, *, adaptive=False, iterations=0):
+def make_map(scene, count, *, adaptive=False, iterations=0, clear_boundary=False):
     mapper = ClothMap(CONFIG / f'emc_plugin_config_{scene}.yaml', SIZE, STEP,
                       adaptive=adaptive, iterations=iterations)
     mapper.enable_window(CONFIG / 'emc_core_param.yaml')
     mapper.use_global_radius(CONFIG / 'costmap_global.yaml')
     if count:
-        mapper.accumulate(count, scene)
+        mapper.accumulate(count, scene, clear_boundary=clear_boundary)
     return mapper
 
 
@@ -92,7 +92,7 @@ def connected(cost, position, yaw, goal):
 
 
 def run(samples, out, scene, count, goal=None, roi=(-10., -10., 10., 10.), reference=None,
-        *, adaptive=False, iterations=0):
+        *, adaptive=False, iterations=0, clear_boundary=False):
     out.mkdir(parents=True, exist_ok=False)
     xmin, ymin, xmax, ymax = roi
     axis = (np.arange(SIZE) + .5 - SIZE/2)*STEP
@@ -101,7 +101,8 @@ def run(samples, out, scene, count, goal=None, roi=(-10., -10., 10., 10.), refer
         raise ValueError('Invalid odom ROI')
     if reference is not None and reference.shape != region.shape:
         raise ValueError('Reference must match odom raster')
-    maps = {mode: make_map(scene, confirmations, adaptive=adaptive, iterations=iterations)
+    maps = {mode: make_map(scene, confirmations, adaptive=adaptive, iterations=iterations,
+                           clear_boundary=clear_boundary and mode == "accumulated")
             for mode, confirmations in [('rolling', 0), ('accumulated', count)]}
     surface = ElevationMap(SIZE, STEP, .22)
     rows = []
@@ -177,6 +178,7 @@ if __name__ == '__main__':
     parser.add_argument('bag', type=Path)
     parser.add_argument('output', type=Path)
     parser.add_argument('--scene', choices=['easy','medium','hard'], default='easy')
+    parser.add_argument('--csf-clear-boundary', action='store_true')
     parser.add_argument('--csf-adaptive', action='store_true')
     parser.add_argument('--csf-iterations', type=int, default=0)
     parser.add_argument('--clear', type=int, default=3, choices=range(1, 256), metavar='N')
@@ -187,8 +189,8 @@ if __name__ == '__main__':
     stats = dict(missing_tf=0, repeated_or_zero=0)
     rows = run(observations(args.bag, stats), args.output, args.scene, args.clear, args.goal,
                args.roi, np.load(args.reference) if args.reference else None,
-               adaptive=args.csf_adaptive, iterations=args.csf_iterations)
-    stats.update(scene=args.scene, adaptive=args.csf_adaptive, iterations=args.csf_iterations,
+               adaptive=args.csf_adaptive, iterations=args.csf_iterations, clear_boundary=args.csf_clear_boundary)
+    stats.update(scene=args.scene, clear_boundary=args.csf_clear_boundary, adaptive=args.csf_adaptive, iterations=args.csf_iterations,
                  clear=args.clear, goal=args.goal, roi=args.roi, scans=len(rows)//2)
     (args.output / 'run.json').write_text(json.dumps(stats, indent=2))
     print(stats)
