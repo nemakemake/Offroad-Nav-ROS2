@@ -113,3 +113,41 @@ def test_mbf_terminal_status_stops_and_blocks_late_commands():
     assert sent[-1] == cmd
     status(GoalStatus.STATUS_CANCELING)
     assert sent[-1] == Twist()
+
+
+def test_scan_selection():
+    from collections import deque
+    from unittest.mock import Mock
+    from sensor_msgs.msg import PointCloud2
+    from terrain import Terrain, Time, TransformException
+
+    node = Mock(last_scan=None)
+    node.get_clock().now.return_value = Time.from_msg(Time(seconds=2).to_msg())
+    def lookup(target, frame, stamp):
+        if frame == 'base_link' and stamp.nanoseconds == 1950000000:
+            raise TransformException('base delayed')
+        return frame
+
+    node.buffer.lookup_transform.side_effect = lookup
+    def queue(*times):
+        node.pending = deque(maxlen=10)
+        for ms in times:
+            msg = PointCloud2()
+            msg.header.frame_id = 'sensor'
+            msg.header.stamp = Time(nanoseconds=ms * 1000000).to_msg()
+            node.pending.append((msg, ms))
+
+    node.latest_tf = False
+    queue(1800, 1900, 1950)
+    assert Terrain.next_scan(node)[-1] == 1900
+    node.latest_tf = True
+    queue(1900, 1950, 1800, 2050)
+    assert Terrain.next_scan(node)[2:] == ('sensor', 'base_link', 1900)
+    assert [ms for _, ms in node.pending] == [1950, 2050]
+    assert Terrain.next_scan(node) is None
+    node.buffer.lookup_transform.side_effect = None
+    assert Terrain.next_scan(node)[-1] == 1950
+    node.last_scan = Time.from_msg(Time(seconds=2).to_msg())
+    queue(1900, 500, 3200)
+    assert Terrain.next_scan(node) is None
+    assert not node.pending

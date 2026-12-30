@@ -27,6 +27,7 @@ def generate_launch_description():
                      'lethal_obstacle_threshold': '0.30', 'csf_inflation_threshold': '0.31'}
     terrain_options = {
         'map_mode': LaunchConfiguration('map_mode'),
+        'latest_tf': ParameterValue(LaunchConfiguration('latest_tf'), value_type=bool),
         'csf_clear_boundary': ParameterValue(LaunchConfiguration('csf_clear_boundary'), value_type=bool),
         'clear_observations': ParameterValue(LaunchConfiguration('clear_observations'), value_type=int),
         'load_map': ParameterValue(LaunchConfiguration('load_map'), value_type=str),
@@ -50,6 +51,7 @@ def generate_launch_description():
     }
     return LaunchDescription([
         DeclareLaunchArgument('map_mode', default_value='rolling', choices=['rolling', 'accumulated']),
+        DeclareLaunchArgument('latest_tf', default_value='false', choices=['true','false']),
         DeclareLaunchArgument('csf_clear_boundary', default_value='false', choices=['true','false']),
         DeclareLaunchArgument('clear_observations', default_value='1'),
         DeclareLaunchArgument('load_map', default_value=''),

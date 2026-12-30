@@ -227,6 +227,7 @@ class Terrain(Node):
                                 if backend == 'nav2' else None)
         self.costmaps = [self.create_publisher(Costmap, f'mbf_{layer}_costmap', qos)
                          for layer in ('global', 'local')]
+        self.latest_tf = self.declare_parameter("latest_tf", False).value
         self.pending = deque(maxlen=10)
         self.trace_latency = os.environ.get('OFFROAD_TRACE_LATENCY') == '1'
         self.last_map = None
@@ -296,23 +297,31 @@ class Terrain(Node):
         # Wait for the matching TF without losing every scan to a delayed TF stream.
         now = self.get_clock().now()
         # Keep a spare scan for delayed TF, but avoid processing a one-second backlog.
-        while len(self.pending) > 2:
+        while not self.latest_tf and len(self.pending) > 2:
             self.scan_event('backlog', self.pending[0][0])
             self.pending.popleft()
-        while self.pending:
-            cloud, received = self.pending[0]
+        # Pop from the right in descending stamp order. Retain newer scans
+        # waiting for clock or TF, even when DDS delivers out of order.
+        if self.latest_tf:
+            self.pending = deque(sorted(self.pending, key=lambda pair:
+                Time.from_msg(pair[0].header.stamp).nanoseconds), maxlen=self.pending.maxlen)
+        for index in range(len(self.pending) - 1, -1, -1):
+            pos = index if self.latest_tf else 0
+            cloud, received = self.pending[pos]
             stamp = Time.from_msg(cloud.header.stamp)
             age = now - stamp
             if (self.last_scan is not None and stamp <= self.last_scan) or age > Duration(seconds=1):
                 self.scan_event('expired' if age > Duration(seconds=1) else 'duplicate', cloud)
-                self.pending.popleft()
+                del self.pending[pos]
                 continue
             if stamp > now:
                 if stamp - now > Duration(seconds=1):
                     self.scan_event('future_drop', cloud)
-                    self.pending.popleft()
+                    del self.pending[pos]
                     continue
                 self.scan_event('wait_clock', cloud)
+                if self.latest_tf:
+                    continue
                 return None
             try:
                 tf = self.buffer.lookup_transform('odom', cloud.header.frame_id, stamp)
@@ -321,12 +330,16 @@ class Terrain(Node):
                 self.get_logger().warning(str(exc), throttle_duration_sec=5)
                 if age > Duration(seconds=.25):
                     self.scan_event('tf_drop', cloud)
-                    self.pending.popleft()
+                    del self.pending[pos]
                     continue
                 self.scan_event('wait_tf', cloud)
+                if self.latest_tf:
+                    continue
                 return None
             self.scan_event('ready', cloud)
-            self.pending.popleft()
+            del self.pending[pos]
+            for _ in range(pos):
+                self.scan_event('superseded', self.pending.popleft()[0])
             return cloud, stamp, tf, base, received
         return None
 
