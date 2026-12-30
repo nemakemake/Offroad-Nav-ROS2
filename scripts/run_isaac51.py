@@ -11,7 +11,12 @@ def main():
     parser.add_argument('--gui', action='store_true')
     parser.add_argument('--prepare-only', action='store_true')
     parser.add_argument('--frames', type=int, default=0, help='0 runs until interrupted')
+    parser.add_argument('--max-step-hz', type=int, default=0,
+                        help='Limit steps per wall second without changing physics dt (0: unlimited)')
     args = parser.parse_args()
+    if args.max_step_hz < 0:
+        parser.error('--max-step-hz must be nonnegative')
+    period = 1.0 / args.max_step_hz if args.max_step_hz else 0
     profile = args.profile.resolve(strict=True)
     from isaacsim import SimulationApp
     app = SimulationApp({'headless': not args.gui, 'renderer': 'RayTracedLighting'})
@@ -44,7 +49,10 @@ def main():
         print(f'Playing {path}. Run the ROS check in a separate terminal.', flush=True)
         frames = 0
         while app.is_running() and (not args.frames or frames < args.frames):
+            tick = time.monotonic()
             world.step(render=True)
+            if period:
+                time.sleep(max(0., period - (time.monotonic() - tick)))
             frames += 1
     except KeyboardInterrupt:
         pass

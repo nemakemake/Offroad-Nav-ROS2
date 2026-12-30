@@ -428,3 +428,18 @@ def test_gap_fill_is_not_direct_boundary_evidence():
             model.update(points, points, np.zeros(3), stamp)
             assert np.isfinite(simulate.call_args.args[0][0, 2])
         assert model.mbf_layers()[1][110, 112] == 254
+
+
+@pytest.mark.parametrize('highest', [True, False])
+def test_raster_repeated_strided_and_invalid(highest):
+    from offroad_cloth import raster
+    rng = np.random.default_rng(42)
+    rows, cols = rng.integers(0, 7, (200, 2)).T
+    values = rng.normal(size=(200, 3)).astype(np.float32)[:, 2]
+    expected = np.full((7, 7), -np.inf if highest else np.inf, np.float32)
+    (np.maximum if highest else np.minimum).at(expected, (rows, cols), values)
+    np.testing.assert_array_equal(raster(7, 7, rows, cols, values, highest), expected)
+    with pytest.raises(ValueError):
+        raster(7, 7, rows, cols + 7, values, highest)
+    with pytest.raises(ValueError):
+        raster(7, 7, rows, cols, values[:-1], highest)

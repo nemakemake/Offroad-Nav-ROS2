@@ -7,6 +7,7 @@ from ament_index_python.packages import get_package_share_directory
 from collections import deque
 
 import numpy as np
+from offroad_cloth import raster
 import yaml
 import rclpy
 from action_msgs.msg import GoalStatus, GoalStatusArray
@@ -48,15 +49,15 @@ class ElevationMap:
         self.last_obstacle = np.full(shape, -np.inf)
 
     def update(self, points, stamp, sensor, *, height_only=False):
-        points = points[np.isfinite(points).all(axis=1)]
-        cells = np.floor(points[:, :2] / self.resolution + self.size / 2)
-        valid = ((cells >= 0) & (cells < self.size)).all(axis=1)
-        x, y = cells[valid].astype(int).T
-        z = points[valid, 2]
-        low = np.full_like(self.height, np.inf)
-        high = np.full_like(self.height, -np.inf)
-        np.minimum.at(low, (y, x), z)
-        np.maximum.at(high, (y, x), z)
+        px, py, pz = points.T
+        x = np.floor(px / self.resolution + self.size / 2)
+        y = np.floor(py / self.resolution + self.size / 2)
+        valid = (x >= 0) & (y >= 0) & (x < self.size) & (y < self.size) & np.isfinite(pz)
+        x, y = x[valid].astype(int), y[valid].astype(int)
+        z = pz[valid]
+        low = raster(self.size, self.size, y, x, z, False)
+        if not height_only:
+            high = raster(self.size, self.size, y, x, z, True)
         rows, cols = np.nonzero(np.isfinite(low))
         idx = (rows, cols)
         measurement = low[idx]
@@ -368,6 +369,7 @@ class Terrain(Node):
         xyz = transform_points(points, tf.transform)
         diagnostics = self.elevation.get_subscription_count() > 0
         mapped = perf_counter_ns()
+        valid = None
         if self.accumulated:
             valid = self.cloth.valid_returns(points)
             self.surface.update(xyz[valid], stamp.nanoseconds * 1e-9, (t.x, t.y, t.z), height_only=True)
@@ -376,7 +378,7 @@ class Terrain(Node):
         if self.cloth is not None:
             position = base.transform.translation
             origin = np.array([position.x, position.y, position.z])
-            grid, usable = self.cloth.update(xyz, points, origin, stamp.nanoseconds)
+            grid, usable = self.cloth.update(xyz, points, origin, stamp.nanoseconds, valid_raw=valid)
             if self.trace_latency and self.cloth.stop is not None:
                 stop = self.cloth.stop
                 self.get_logger().info(

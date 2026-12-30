@@ -6,7 +6,7 @@ import numpy as np
 from scipy.ndimage import binary_dilation, maximum_filter, minimum_filter
 import yaml
 
-from offroad_cloth import simulate
+from offroad_cloth import simulate, raster
 
 
 def inflate(layer, options, *, inflate_unknown=False):
@@ -85,6 +85,11 @@ class Stability:
         return False
 
 
+def in_box(points, extent, height):
+    x, y, z = points.T
+    return (np.abs(x) < float(extent)) & (np.abs(y) < float(extent)) & (np.abs(z.astype(float)) < height)
+
+
 class ClothMap:
     def __init__(self, path, size, resolution, *, iterations=0, adaptive=False, local_passes=0, fill_gaps=False,
                  thresholds=DEFAULT_COSTS, inflation_threshold=None, batch_sparse=False, inflate_unknown=False, gap_iterations=0):
@@ -144,7 +149,8 @@ class ClothMap:
 
     def valid_returns(self, raw):
         # Range is measured from the sensor, before transforming into odom.
-        valid = np.isfinite(raw).all(axis=1) & (raw != 0).any(axis=1)
+        x, y, z = raw.T
+        valid = np.isfinite(x) & np.isfinite(y) & np.isfinite(z) & ((x != 0) | (y != 0) | (z != 0))
         if self.min_distance:
             valid &= np.linalg.norm(raw, axis=1) >= self.min_distance
         return valid
@@ -220,7 +226,7 @@ class ClothMap:
     def local_grid(self):
         return occupancy(self.memory + self.offset, self.thresholds)
 
-    def update(self, xyz, raw, base, stamp_ns=None):
+    def update(self, xyz, raw, base, stamp_ns=None, *, valid_raw=None):
         # The fusion kernels work in odometry axes relative to base_link.
         if hasattr(self, 'center'):
             self.move_to(base[:2])
@@ -230,8 +236,8 @@ class ClothMap:
         extent = self.params['lenght_view']
         # pointcloud_csf_base_layer.py kernel uses OR: only (0,0,0)
         # is a placeholder. Apply the same validity mask to both layers.
-        valid = np.isfinite(local).all(axis=1) & self.valid_returns(raw)
-        cloth_mask = valid & (np.abs(local) < [extent, extent, 1.7]).all(axis=1)
+        valid = self.valid_returns(raw) if valid_raw is None else valid_raw
+        cloth_mask = valid & in_box(local, extent, 1.7)
         if self.batch_sparse:
             if stamp_ns is None:
                 raise ValueError('Short scans require sensor timestamps')
@@ -248,18 +254,17 @@ class ClothMap:
                         xyz = np.vstack([pts for _, pts in self.fragments])
                         self.fragments.clear()
                         local = (xyz - base).astype(np.float32)
-                        valid = cloth_mask = (np.abs(local) < [extent, extent, 1.7]).all(axis=1)
+                        valid = cloth_mask = in_box(local, extent, 1.7)
         points = local[cloth_mask]
         if len(points) < 100:
             self.inflated = self.global_cost()
             return self.project_global(occupancy(self.inflated, self.thresholds), -1), False
-        origin = points[:, :2].min(axis=0)
+        origin = np.array([points[:, 0].min(), points[:, 1].min()])
         cells = (points[:, :2] - origin) / np.float32(self.resolution)
-        width, height = np.ceil(cells.max(axis=0)).astype(int) + 1
-        highest = np.full((height, width), np.inf, np.float32)
+        width, height = np.ceil([cells[:, 0].max(), cells[:, 1].max()]).astype(int) + 1
         x, y = cells.astype(int).T
         # The original kernel takes the minimum after inverting Z.
-        np.minimum.at(highest, (y, x), -points[:, 2])
+        highest = raster(height, width, y, x, -points[:, 2], False)
         occupied = np.isfinite(highest)
         highest[occupied] *= -1
         if self.gap_filter:
@@ -272,12 +277,12 @@ class ClothMap:
                 low = minimum_filter(highest, 2 * radius + 1, mode='constant', cval=np.inf)
                 highest[~occupied] = low[~occupied]
         # pointcloud_csf_base_layer.py takes the highest return in a 20 m square.
-        mask = valid & (np.abs(local) < [10., 10., 2.]).all(axis=1)
+        mask = valid & in_box(local, 10., 2.)
         bins = np.floor(xyz[mask, :2] / self.resolution + self.size / 2).astype(int) - center
-        inside = ((bins >= 0) & (bins < self.size)).all(axis=1)
+        x, y = bins.T
+        inside = (x >= 0) & (y >= 0) & (x < self.size) & (y < self.size)
         bx, by = bins[inside].T
-        top = np.full_like(self.memory, -np.inf)
-        np.maximum.at(top, (by, bx), local[mask, 2][inside])
+        top = raster(self.size, self.size, by, bx, local[mask, 2][inside], True)
 
         # Project the scan-aligned cloth into the fixed ROS grid.
         start = np.floor((origin + base[:2]) / self.resolution + self.size / 2).astype(int) - center

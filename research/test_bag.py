@@ -123,3 +123,33 @@ def test_partial(tmp_path):
     r, scans = lab.analyze(path)
     assert len(r['missing']) == 6 and r['zero_stamps'] == 1
     assert scans[0]['tf_os_sensor'] is None and r['sim_per_record'] is None
+
+
+@pytest.mark.parametrize('fault', ['none', 'gap', 'moving', 'command', 'cancel'])
+def test_arrival(tmp_path, monkeypatch, fault):
+    import check_arrival
+    (tmp_path/'move.json').write_text(json.dumps({
+        'status': 5 if fault == 'cancel' else 4, 'result': {'outcome': 0}}))
+    pose = dict(position=dict(x=0, y=0), orientation=dict(x=0, y=0, z=0, w=1))
+    (tmp_path/'path.json').write_text(json.dumps(dict(request=dict(
+        target_pose=dict(header=dict(frame_id='odom'), pose=pose)))))
+    (tmp_path/'monitor.csv').write_text('clock\n1.0\n')
+
+    def stream(*args):
+        cmd = Twist()
+        if fault == 'command':
+            cmd.linear.x = .1
+        yield '/cmd_vel', cmd, 0
+        for i in range(61):
+            if fault == 'gap' and 43 < i < 50:
+                continue
+            msg = Odometry()
+            msg.header.frame_id = 'odom'
+            msg.header.stamp.sec, msg.header.stamp.nanosec = divmod(i*50000000, 10**9)
+            msg.pose.pose.orientation.w = 1.
+            if fault == 'moving':
+                msg.twist.twist.linear.x = .2
+            yield '/imu/odometry', msg, i
+
+    monkeypatch.setattr(check_arrival, 'messages', stream)
+    assert check_arrival.check(tmp_path)['passed'] == (fault == 'none')

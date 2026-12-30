@@ -119,7 +119,32 @@ py::array_t<float> simulate(py::array_t<float, py::array::c_style> heights,
     return output;
 }
 
+// Equivalent to numpy.maximum.at / minimum.at for finite measurements.
+// Repeated bins are reduced in scan order, including ties.
+using Indices = py::array_t<py::ssize_t, py::array::forcecast>;
+using Values = py::array_t<float, py::array::forcecast>;
+py::array_t<float> raster(int height, int width, Indices rows, Indices cols,
+                          Values values, bool highest) {
+    auto y = rows.unchecked<1>();
+    auto x = cols.unchecked<1>();
+    auto z = values.unchecked<1>();
+    if (height <= 0 || width <= 0 || static_cast<long long>(height)*width > 1000000 ||
+        y.size() != x.size() || x.size() != z.size())
+        throw py::value_error("Invalid raster dimensions");
+    py::array_t<float> out({height, width});
+    float* data = out.mutable_data();
+    std::fill_n(data, out.size(), highest ? -INFINITY : INFINITY);
+    for (py::ssize_t i = 0; i < z.size(); ++i) {
+        if (x(i) < 0 || y(i) < 0 || x(i) >= width || y(i) >= height)
+            throw py::value_error("Raster index out of bounds");
+        float& cell = data[y(i)*width + x(i)];
+        if (highest ? z(i) >= cell : z(i) <= cell) cell = z(i);
+    }
+    return out;
+}
+
 PYBIND11_MODULE(offroad_cloth, module) {
+    module.def("raster", &raster);
     module.def("simulate", &simulate, py::arg("heights"), py::arg("minimum_z"),
                py::arg("time_step"), py::arg("rigidness"), py::arg("iterations"),
                py::arg("smooth"), py::arg("checkpoint") = py::none());
