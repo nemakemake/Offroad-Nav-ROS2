@@ -26,6 +26,7 @@ def generate_launch_description():
     cost_defaults = {'free_space_threshold': '0.15', 'inscribed_inflation_obstacle_threshold': '0.29',
                      'lethal_obstacle_threshold': '0.30', 'csf_inflation_threshold': '0.31'}
     terrain_options = {
+        'gpu_mapping': ParameterValue(LaunchConfiguration('gpu_mapping'), value_type=bool),
         'map_mode': LaunchConfiguration('map_mode'),
         'latest_tf': ParameterValue(LaunchConfiguration('latest_tf'), value_type=bool),
         'csf_clear_boundary': ParameterValue(LaunchConfiguration('csf_clear_boundary'), value_type=bool),
@@ -50,6 +51,7 @@ def generate_launch_description():
             PythonExpression(["'", scene, "' != 'baseline'"]), value_type=bool),
     }
     return LaunchDescription([
+        DeclareLaunchArgument('gpu_mapping', default_value='false', choices=['true','false']),
         DeclareLaunchArgument('map_mode', default_value='rolling', choices=['rolling', 'accumulated']),
         DeclareLaunchArgument('latest_tf', default_value='false', choices=['true','false']),
         DeclareLaunchArgument('csf_clear_boundary', default_value='false', choices=['true','false']),

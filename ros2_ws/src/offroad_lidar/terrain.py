@@ -177,7 +177,11 @@ class Terrain(Node):
         if not self.accumulated and (load_path or save_path or clear_boundary or confirmations != 1):
             raise ValueError('Select map_mode:=accumulated for persistence or confirmation')
         self.cloth = None
-        if scene != 'baseline':
+        gpu = self.declare_parameter('gpu_mapping', False).value
+        if gpu and (backend != 'mbf' or scene != 'easy' or self.accumulated or adaptive
+                    or iterations or passes or fill_gaps):
+            raise ValueError('GPU mapping requires easy MBF rolling with original parameters')
+        if scene != 'baseline' and not gpu:
             from csf import ClothMap
             if scene not in ('easy', 'medium', 'hard'):
                 raise ValueError(f'Unsupported scene: {scene}')
@@ -244,8 +248,35 @@ class Terrain(Node):
             else:
                 self.create_subscription(Twist, 'nav_cmd_vel', self.forward, 1)
         self.create_timer(0.1, self.check_map, clock=self.steady)
+        if gpu:
+            self.gpu_pair = {}
+            for name in ('global', 'local'):
+                self.create_subscription(Costmap, f'gpu_{name}_costmap',
+                                         self.gpu_callback(name), 1)
+            return
         self.create_subscription(PointCloud2, 'ouster/points', self.receive, qos_profile_sensor_data)
         self.create_timer(0.03, self.process)
+
+    def gpu_callback(self, name):
+        def receive(msg):
+            m = msg.metadata
+            stamp = Time.from_msg(m.update_time)
+            size = 668 if name == 'global' else 200
+            if (msg.header.frame_id != 'odom' or msg.header.stamp != m.update_time
+                    or stamp.nanoseconds <= 0 or m.size_x != size or m.size_y != size
+                    or len(msg.data) != size*size or abs(m.resolution - .15) > 1e-6
+                    or not 0 <= (self.get_clock().now()-stamp).nanoseconds < 450_000_000
+                    or (self.last_map is not None and stamp <= self.last_map)):
+                return
+            self.gpu_pair[name] = msg
+            if len(self.gpu_pair) == 2 and all(
+                    v.header.stamp == msg.header.stamp for v in self.gpu_pair.values()):
+                for pub, key in zip(self.costmaps, ('global', 'local')):
+                    pub.publish(self.gpu_pair[key])
+                self.gpu_pair.clear()
+                self.last_map = stamp
+                self.last_update = self.steady.now()
+        return receive
 
     def check_map(self):
         now = self.get_clock().now()
@@ -255,6 +286,8 @@ class Terrain(Node):
                 self.cloth.reset()
             self.last_scan = None
             self.pending.clear()
+            if hasattr(self, 'gpu_pair'):
+                self.gpu_pair.clear()
             self.last_map = None
             if self.navigation:
                 self.velocity.publish(Twist())

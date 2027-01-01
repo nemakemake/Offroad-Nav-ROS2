@@ -22,7 +22,7 @@ def rows(path):
             yield json.loads(line)
 
 
-def analyze(folder):
+def analyze(folder, steps=None):
     samples = {r['frame']+1: r for r in rows(folder/'wheels.jsonl')}
     names = [name.replace('_joint', '_link') for name in WHEELS]
     if not samples or list(samples) != list(range(1, len(samples)+1)):
@@ -32,12 +32,22 @@ def analyze(folder):
     command = np.array([r['command'] for r in samples.values()])
     target = np.array([r['target'] for r in samples.values()])
     print('max command-target error rad/s', np.max(abs(command-target)))
+    window = None
+    if steps is not None:
+        moving = np.flatnonzero(command.any(axis=1))
+        if steps < 1 or not moving.size or moving[0]+steps > len(command):
+            raise ValueError('Insufficient frames for matched window')
+        window = range(int(moving[0])+1, int(moving[0])+1+steps)
+        print('matched steps', window.start, window.stop-1, 'median angular input',
+              np.median([samples[k]['angular_after_gain'] for k in window]))
     speeds = {}
     collisions = 0
     for hit in rows(folder/'contacts.jsonl'):
         k = hit['step']
         if hit.get('kind') == 'collision':
             collisions += 1
+        if window is not None and k not in window:
+            continue
         if hit.get('kind') != 'support' or k not in samples or k-1 not in samples:
             continue
         i = names.index(next(a.split('/')[-1] for a in hit['actors'] if a.endswith('_wheel_link')))
@@ -68,4 +78,6 @@ def analyze(folder):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('folder', type=Path)
-    analyze(parser.parse_args().folder)
+    parser.add_argument('--steps', type=int, help='Frames starting with first nonzero wheel command')
+    args = parser.parse_args()
+    analyze(args.folder, args.steps)

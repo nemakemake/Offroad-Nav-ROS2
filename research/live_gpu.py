@@ -49,15 +49,23 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('out', type=Path)
     parser.add_argument('--idle', type=float, default=60.)
+    parser.add_argument('--mbf', action='store_true', help='Feed terrain with paired GPU layers')
     args = parser.parse_args()
     args.out.mkdir(exist_ok=False)
     rclpy.init()
     node = rclpy.create_node('offroad_gpu_observer')
+    if args.mbf:
+        from gpu_costmaps import convert, Costmap
+        pubs = [node.create_publisher(Costmap, 'gpu_'+k+'_costmap', 1)
+                for k in ('global', 'local')]
     try:
         with (args.out/'maps.csv').open('x', buffering=1) as stream:
             print('ns,x,y,above_0_3,inflated_above_0_3', file=stream)
             count = 0
             for i, (stamp, center, maps) in enumerate(generate(scans(node, args.idle))):
+                if args.mbf:
+                    for pub, msg in zip(pubs, convert(stamp, center, maps)):
+                        pub.publish(msg)
                 count += 1
                 print(stamp, *center[:2], *(np.count_nonzero(maps[k] > .3)
                       for k in ('csf_gpu', 'csf_inflated')), sep=',', file=stream)
