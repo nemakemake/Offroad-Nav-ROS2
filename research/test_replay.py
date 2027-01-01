@@ -121,3 +121,48 @@ def test_adaptive_return(tmp_path):
     assert len(rows) == 6
     assert all(140 <= row['csf_steps'] <= 240 for row in rows)
     assert all(row['csf_reason'] in ('stable', 'limit') for row in rows)
+
+
+def test_cell_history_return(tmp_path):
+    from cell_audit import audit
+    from replay_csf import cell
+    path = tmp_path / 'return'
+    return_bag(path)
+    samples = ((t, raw, world, (s.x, s.y, s.z),
+                np.array([b.translation.x, b.translation.y, b.translation.z]))
+               for t, raw, world, s, b in observations(path, {}))
+    rows, _, known = audit(samples, cell((-1.05, .075)), np.ones((SIZE, SIZE), bool))
+    assert [r['known'] for r in rows] == [1600, 3200, 3200]
+    assert [r['observed'] for r in rows] == [1, 0, 0]
+    assert known[cell((-1.05, .075))] and rows[-1]['cost3'] == 0
+
+
+def test_replan_time_requires_initial_intersection(tmp_path):
+    from run_metrics import Run
+    from nav_msgs.msg import Path as Plan
+    from nav2_msgs.msg import Costmap
+    from geometry_msgs.msg import PoseStamped
+    from rosgraph_msgs.msg import Clock
+    run = Run(tmp_path, (2., 0.), .1, (1., 0., .2))
+    def tick(ms):
+        run.feed('/clock', Clock(clock=Time(nanoseconds=ms*10**6).to_msg()))
+
+    plan = Plan(header=Header(frame_id='odom'), poses=[PoseStamped() for _ in range(3)])
+    plan.poses[1].pose.position.x = 1.
+    plan.poses[2].pose.position.x = 2.
+    tick(1000)
+    run.feed('/plan', plan)
+    grid = Costmap(header=Header(frame_id='odom'))
+    grid.metadata.resolution = 1.
+    grid.metadata.size_x, grid.metadata.size_y = 3, 1
+    grid.metadata.origin.orientation.w = 1.
+    grid.data = [0, 254, 0]
+    tick(1100)
+    run.feed('/mbf_global_costmap', grid)
+    tick(1200)
+    run.feed('/plan', plan)
+    assert run.changed is None
+    plan.poses[1].pose.position.y = 1.
+    tick(1350)
+    run.feed('/plan', plan)
+    assert run.finish()['replan_s'] == .25
