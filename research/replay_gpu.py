@@ -34,8 +34,7 @@ def config():
     return core, setup['publishers']['elevation_map_raw_gpu']['layers']
 
 
-def replay(bag, out, count):
-    from replay_csf import observations
+def generate(scans):
     sys.path.insert(0, str(BARAKUDA / 'elevation_mapping_cupy/elevation_mapping_cupy/script'))
     # Original plugins use the legacy NumPy dtype alias removed in 1.24.
     if "bool" not in vars(np):
@@ -50,12 +49,8 @@ def replay(bag, out, count):
             params.set_value(name, value)
     params.update()
     mapper = ElevationMap(params)
-    stats = dict(missing_tf=0, repeated_or_zero=0)
-    out.mkdir(parents=True, exist_ok=False)
-    scans = observations(bag, stats, full_sensor=True)
     offset = None
-    saved = 0
-    for stamp, raw, _, sensor, base in islice(scans, count):
+    for stamp, raw, _, sensor, base in scans:
         b, rb, r, t = inputs(sensor, base)
         if offset is None:
             offset = t[3:].copy()  # static transform cached by ROS 1
@@ -72,7 +67,17 @@ def replay(bag, out, count):
             maps[name] = grid
         if not np.isfinite(maps['csf_gpu']).any():
             raise ValueError(f'No finite csf_gpu at {stamp}')
-        np.savez_compressed(out / f'{stamp}.npz', center=cp.asnumpy(mapper.center), **maps)
+        yield stamp, cp.asnumpy(mapper.center), maps
+
+
+def replay(bag, out, count):
+    from replay_csf import observations
+    stats = dict(missing_tf=0, repeated_or_zero=0)
+    out.mkdir(parents=True, exist_ok=False)
+    scans = observations(bag, stats, full_sensor=True)
+    saved = 0
+    for stamp, center, maps in generate(islice(scans, count)):
+        np.savez_compressed(out / f'{stamp}.npz', center=center, **maps)
         saved += 1
     print(saved, stats)
     if saved != count:

@@ -73,3 +73,35 @@ def test_pure_rolling_contact():
     end = np.r_[angle*.3, 0., .3, Rotation.from_euler('y', angle).as_quat()]
     speed = tangent(start, end, .01, np.array([angle*.3, 0., 0.]), np.array([0., 0., 1.]))
     assert np.linalg.norm(speed) < 1e-5
+
+
+def test_live_exact_tf(monkeypatch):
+    import live_gpu as live
+    from geometry_msgs.msg import TransformStamped
+    from builtin_interfaces.msg import Time
+    from sensor_msgs.msg import PointCloud2
+    from tf2_ros import Buffer
+
+    buffer = Buffer()
+    for child in ('os_sensor', 'base_link'):
+        t = TransformStamped()
+        t.header.frame_id = 'odom'
+        t.child_frame_id = child
+        t.header.stamp.sec = 2
+        t.transform.rotation.w = 1.
+        buffer.set_transform(t, 'test')
+    monkeypatch.setattr(live, 'Buffer', lambda: buffer)
+    monkeypatch.setattr(live, 'TransformListener', lambda *_: Obj(unregister=lambda: None))
+    monkeypatch.setattr(live.rclpy, 'ok', lambda: bool(events))
+    monkeypatch.setattr(live.rclpy, 'spin_once', lambda *a, **kw: callback[0](events.pop(0)))
+    callback = []
+    node = Obj(create_subscription=lambda cls, topic, cb, qos: callback.append(cb))
+    events = []
+    for sec in (0, 1, 2, 2):
+        msg = PointCloud2()
+        msg.header.stamp = Time(sec=sec)
+        msg.header.frame_id = 'os_sensor'
+        events.append(msg)
+    # The queue is bounded. Evict the scan before the first TF.
+    events.extend([events[-1]] * 6)
+    assert [entry[0] for entry in live.scans(node, 1)] == [2_000_000_000]
