@@ -1,4 +1,4 @@
-"""Read-only live easy GPU observer. No command or navigation publishers."""
+"""Live easy GPU observer with optional MBF costmap output and diagnostic capture."""
 import argparse
 from collections import deque
 from pathlib import Path
@@ -45,13 +45,33 @@ def scans(node, idle):
     listener.unregister()
 
 
+class Trace:
+    """Bounded raw scans, actual input transforms and unquantized output layers."""
+    def __init__(self, path, limit):
+        self.path = path
+        self.path.mkdir()
+        self.files = deque(maxlen=limit)
+
+    def __call__(self, stamp, raw, b, rb, r, t, center, maps):
+        dest = self.path / f'{stamp}.npz'
+        tmp = self.path / 'pending'
+        with tmp.open('wb') as stream:
+            np.savez(stream, raw=raw, b=b, rb=rb, r=r, t=t, center=center, **maps)
+        tmp.replace(dest)
+        if len(self.files) == self.files.maxlen:
+            self.files.popleft().unlink()
+        self.files.append(dest)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('out', type=Path)
     parser.add_argument('--idle', type=float, default=60.)
     parser.add_argument('--mbf', action='store_true', help='Feed terrain with paired GPU layers')
+    parser.add_argument('--trace', action='store_true', help='Keep the last 32 GPU inputs and layers')
     args = parser.parse_args()
     args.out.mkdir(exist_ok=False)
+    trace = Trace(args.out/'trace', 32) if args.trace else None
     rclpy.init()
     node = rclpy.create_node('offroad_gpu_observer')
     if args.mbf:
@@ -62,7 +82,7 @@ def main():
         with (args.out/'maps.csv').open('x', buffering=1) as stream:
             print('ns,x,y,above_0_3,inflated_above_0_3', file=stream)
             count = 0
-            for i, (stamp, center, maps) in enumerate(generate(scans(node, args.idle))):
+            for i, (stamp, center, maps) in enumerate(generate(scans(node, args.idle), trace)):
                 if args.mbf:
                     for pub, msg in zip(pubs, convert(stamp, center, maps)):
                         pub.publish(msg)

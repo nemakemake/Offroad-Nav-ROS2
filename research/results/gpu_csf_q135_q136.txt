@@ -1,0 +1,14 @@
+RESULT q135 150 frames 32 zmin -0.708581 cloth -0.39045513 different_cells 4926 corridor_diff 503 rejected 0 lethal_total 918
+RESULT q135 500 frames 32 zmin -0.708581 cloth 1.5186343 different_cells 4927 corridor_diff 503 rejected 0 lethal_total 917
+RESULT q135 far_z frames 32 zmin -0.59990835 cloth -0.5545095 different_cells 4926 corridor_diff 503 rejected 0 lethal_total 918
+RESULT q135 original frames 32 zmin -0.708581 cloth -0.66318214 different_cells 10 corridor_diff 0 rejected 484 lethal_total 1892
+RESULT q135 previous_R frames 32 zmin -0.5177069 cloth -0.47230804 different_cells 4942 corridor_diff 503 rejected 0 lethal_total 970
+RESULT q135 previous_cloud frames 32 zmin -0.6324501 cloth -0.5870513 different_cells 5052 corridor_diff 504 rejected 370 lethal_total 989
+RESULT q135 window frames 32 zmin -0.5999074 cloth -0.55450857 different_cells 4926 corridor_diff 503 rejected 0 lethal_total 918
+RESULT q136 150 frames 32 zmin -0.6102052 cloth -0.29207933 different_cells 1995 corridor_diff 461 rejected 0 lethal_total 1013
+RESULT q136 500 frames 32 zmin -0.6102052 cloth 1.6170101 different_cells 1995 corridor_diff 461 rejected 0 lethal_total 1013
+RESULT q136 far_z frames 32 zmin -0.5465312 cloth -0.50113237 different_cells 1995 corridor_diff 461 rejected 0 lethal_total 1013
+RESULT q136 original frames 32 zmin -0.6102052 cloth -0.56480634 different_cells 1 corridor_diff 0 rejected 451 lethal_total 1013
+RESULT q136 previous_R frames 32 zmin -0.51474 cloth -0.46934116 different_cells 2012 corridor_diff 461 rejected 0 lethal_total 1031
+RESULT q136 previous_cloud frames 32 zmin -0.5938096 cloth -0.5484108 different_cells 2126 corridor_diff 461 rejected 0 lethal_total 1018
+RESULT q136 window frames 32 zmin -0.54652977 cloth -0.50113094 different_cells 1995 corridor_diff 461 rejected 0 lethal_total 1013

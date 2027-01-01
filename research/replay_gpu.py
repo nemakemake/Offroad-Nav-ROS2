@@ -34,7 +34,7 @@ def config():
     return core, setup['publishers']['elevation_map_raw_gpu']['layers']
 
 
-def generate(scans):
+def build_mapper():
     sys.path.insert(0, str(BARAKUDA / 'elevation_mapping_cupy/elevation_mapping_cupy/script'))
     # Original plugins use the legacy NumPy dtype alias removed in 1.24.
     if "bool" not in vars(np):
@@ -48,7 +48,25 @@ def generate(scans):
         if name in params.get_names():
             params.set_value(name, value)
     params.update()
-    mapper = ElevationMap(params)
+    return ElevationMap(params), params.true_cell_n, layers
+
+
+def read_layers(mapper, size, layers):
+    import cupy as cp
+    maps = {}
+    for name in layers:
+        if not mapper.exists_layer(name):
+            raise ValueError(name)
+        grid = np.full((size, size), np.nan, np.float32)
+        mapper.get_map_with_name_ref(name, grid)
+        cp.cuda.runtime.deviceSynchronize()
+        maps[name] = grid
+    return maps
+
+
+def generate(scans, trace=None):
+    mapper, size, layers = build_mapper()
+    import cupy as cp
     offset = None
     for stamp, raw, _, sensor, base in scans:
         b, rb, r, t = inputs(sensor, base)
@@ -57,17 +75,13 @@ def generate(scans):
         t[3:] = offset
         mapper.move_to(b, rb)
         mapper.input_pointcloud(raw, ['x', 'y', 'z'], r, t, 0., 0.)
-        maps = {}
-        for name in layers:
-            if not mapper.exists_layer(name):
-                raise ValueError(name)
-            grid = np.full((params.true_cell_n, params.true_cell_n), np.nan, np.float32)
-            mapper.get_map_with_name_ref(name, grid)
-            cp.cuda.runtime.deviceSynchronize()
-            maps[name] = grid
+        maps = read_layers(mapper, size, layers)
         if not np.isfinite(maps['csf_gpu']).any():
             raise ValueError(f'No finite csf_gpu at {stamp}')
-        yield stamp, cp.asnumpy(mapper.center), maps
+        center = cp.asnumpy(mapper.center)
+        if trace is not None:
+            trace(stamp, raw, b, rb, r, t, center, maps)
+        yield stamp, center, maps
 
 
 def replay(bag, out, count):
