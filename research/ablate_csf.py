@@ -66,11 +66,36 @@ def replay(folder, case):
                 print('front', mask.sum(), 'matches',
                       np.isclose(delta[mask], a['csf_gpu'][ix][mask], atol=1e-5).sum())
         return
+    if case == 'frame_start':
+        from rtx_pose import history_for, vertical, native
+        history = history_for(folder)
+        stamps = sorted(history)
+        records = [json.loads(line) for line in (folder/'rtx.jsonl').read_text().splitlines()]
     mapper, size, layers = build_mapper()
     import cupy as cp
     for path in paths:
         with np.load(path) as a:
             raw, r, t = a['raw'], a['r'], a['t']
+            b, rb = a['b'], a['rb']
+            if case == 'frame_start':
+                # Diagnostic only. Require a verified, non-accumulated native snapshot.
+                stamp_ns = int(path.stem)
+                row = min(records, key=lambda x: abs(x['sim_ns']-stamp_ns))
+                total = np.linalg.norm(raw.astype(float), axis=1).sum()
+                if (len(raw)!=row['n'] or abs(total-row['sum_range'])>=.05 or
+                        abs(row['sim_ns']-stamp_ns)>2 or row['offsets']!=[0,0]):
+                    raise ValueError('Not a single synchronized frame')
+                i = stamps.index(stamp_ns)
+                if i < 1:
+                    raise ValueError('No previous TF')
+                b, prev = history[stamps[i-1]]
+                r = prev @ rb @ r
+                rb = prev.T
+                t[:3] = b-r@t[3:]
+                axis, z = vertical(t[:3],r)
+                up, h = native(row['start'])
+                if max(np.linalg.norm(axis-up), abs(h-z))>1e-5:
+                    raise ValueError('Previous TF is not native frame start')
             if path == paths[-1]:
                 plugins = mapper.semantic_map.fusion_manager.plugins
                 plugin = next(p for p in plugins if p.name=='pointcloud_csf_segmentation_gpu')
@@ -87,9 +112,9 @@ def replay(folder, case):
                 elif case == 'window':
                     xyz = (r @ (raw-t[3:]).T).T
                     raw = raw[(abs(xyz[:, :2]) < 15).all(axis=1)]
-                elif case != 'original':
+                elif case not in ('original','frame_start'):
                     params.interations = int(case)
-            mapper.move_to(a['b'], a['rb'])
+            mapper.move_to(b, rb)
             mapper.input_pointcloud(raw, ['x','y','z'], r, t, 0., 0.)
             maps = read_layers(mapper, size, layers)
             previous, previous_raw = r, raw
@@ -98,7 +123,7 @@ def replay(folder, case):
         return np.asarray(convert(stamp, center, data)[0].data).reshape(668,668)
     stop = np.load(folder/'stop_mbf_global_costmap.npy')
     with np.load(paths[-1]) as recorded:
-        if not np.array_equal(center, recorded['center']) or not np.array_equal(grid(recorded), stop):
+        if not np.array_equal(np.asarray(convert(stamp, recorded['center'], recorded)[0].data), stop.ravel()):
             raise ValueError('Recorded GPU to MBF conversion mismatch')
     costs = grid(maps)
     values = costs[rows, cols]
@@ -113,6 +138,6 @@ def replay(folder, case):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('folder', type=Path)
-    parser.add_argument('case', choices=['verify','original','previous_R','previous_cloud','far_z','window','150','500'])
+    parser.add_argument('case', choices=['verify','original','frame_start','previous_R','previous_cloud','far_z','window','150','500'])
     args = parser.parse_args()
     replay(args.folder, args.case)

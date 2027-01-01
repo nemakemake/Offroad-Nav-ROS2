@@ -11,12 +11,16 @@ def main():
     parser.add_argument('--gui', action='store_true')
     parser.add_argument('--prepare-only', action='store_true')
     parser.add_argument('--contacts', type=Path, help='New PhysX JSONL file for Barakuda')
+    parser.add_argument('--rtx-clock', type=Path, help='New native frame log in an empty directory')
+    parser.add_argument('--per-frame', action='store_true', help='Use original fullScan=false in session')
     parser.add_argument('--frames', type=int, default=0, help='0 runs until interrupted')
     parser.add_argument('--max-step-hz', type=int, default=0,
                         help='Limit steps per wall second without changing physics dt (0: unlimited)')
     args = parser.parse_args()
     if args.max_step_hz < 0:
         parser.error('--max-step-hz must be nonnegative')
+    if (args.per_frame or args.rtx_clock) and args.scene != 'easy':
+        parser.error('RTX timing experiment is limited to easy')
     period = 1.0 / args.max_step_hz if args.max_step_hz else 0
     profile = args.profile.resolve(strict=True)
     from isaacsim import SimulationApp
@@ -48,6 +52,14 @@ def main():
         if args.contacts:
             from physx_contacts import ContactLog
             contacts = ContactLog(args.contacts)
+        probe = None
+        if args.per_frame or args.rtx_clock:
+            import sys
+            sys.path.insert(0, str(Path(__file__).resolve().parents[1]/'research'))
+            from rtx_clock import ClockProbe, select_writer
+            select_writer(not args.per_frame)
+            if args.rtx_clock:
+                probe = ClockProbe(args.rtx_clock)
         world = World()
         world.reset()
         world.play()
@@ -58,6 +70,8 @@ def main():
                 contacts.step = frames + 1
             tick = time.monotonic()
             world.step(render=True)
+            if probe:
+                probe.sample(world.current_time)
             if period:
                 time.sleep(max(0., period - (time.monotonic() - tick)))
             frames += 1

@@ -15,7 +15,7 @@ from analyze_bag import cloud_xyz, ns
 from replay_gpu import generate
 
 
-def scans(node, idle):
+def scans(node, idle, sync=None):
     buffer = Buffer()
     listener = TransformListener(buffer, node)
     pending = deque(maxlen=5)
@@ -37,9 +37,15 @@ def scans(node, idle):
             base = buffer.lookup_transform('odom', 'base_link', t).transform
         except TransformException:
             continue
-        pending.popleft()
         raw = cloud_xyz(msg).astype(np.float32)
-        last = stamp
+        original = stamp
+        if sync is not None:
+            aligned = sync.lookup(buffer, stamp, msg.header.frame_id, raw, sensor)
+            if aligned is None:
+                continue
+            stamp, sensor, base = aligned
+        pending.popleft()
+        last = original
         yield stamp, raw[np.isfinite(raw).all(axis=1)], None, sensor, base
         deadline = time.monotonic() + idle
     listener.unregister()
@@ -69,7 +75,12 @@ def main():
     parser.add_argument('--idle', type=float, default=60.)
     parser.add_argument('--mbf', action='store_true', help='Feed terrain with paired GPU layers')
     parser.add_argument('--trace', action='store_true', help='Keep the last 32 GPU inputs and layers')
+    parser.add_argument('--native-clock', type=Path, help='Experimental easy non-buffered RTX log')
     args = parser.parse_args()
+    sync = None
+    if args.native_clock:
+        from rtx_sync import NativeSync
+        sync = NativeSync(args.native_clock)
     args.out.mkdir(exist_ok=False)
     trace = Trace(args.out/'trace', 32) if args.trace else None
     rclpy.init()
@@ -82,7 +93,7 @@ def main():
         with (args.out/'maps.csv').open('x', buffering=1) as stream:
             print('ns,x,y,above_0_3,inflated_above_0_3', file=stream)
             count = 0
-            for i, (stamp, center, maps) in enumerate(generate(scans(node, args.idle), trace)):
+            for i, (stamp, center, maps) in enumerate(generate(scans(node, args.idle, sync), trace)):
                 if args.mbf:
                     for pub, msg in zip(pubs, convert(stamp, center, maps)):
                         pub.publish(msg)

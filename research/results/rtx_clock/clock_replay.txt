@@ -1,0 +1,4 @@
+RESULT q138 original frames 26 zmin -0.63177013 cloth -0.5863713 different_cells 5 corridor_diff 0 rejected 133 lethal_total 842
+RESULT q138 frame_start frames 26 zmin -0.51716185 cloth -0.471763 different_cells 1754 corridor_diff 143 rejected 0 lethal_total 806
+RESULT q141 original frames 26 zmin -0.51220274 cloth -0.4668039 different_cells 21 corridor_diff 0 rejected 74 lethal_total 828
+RESULT q141 frame_start frames 26 zmin -0.5308759 cloth -0.4854771 different_cells 1950 corridor_diff 84 rejected 0 lethal_total 772
