@@ -14,6 +14,24 @@ def drive(stage_path):
     controller = stage.GetPrimAtPath(root+'MotionGraph/differential_controller')
     result = {k: controller.GetAttribute('inputs:'+k).Get()
               for k in ('wheelDistance', 'wheelRadius', 'maxLinearSpeed', 'maxAngularSpeed')}
+    graph = root+'MotionGraph/'
+    links = {}
+    missing = []
+    for node in stage.GetPrimAtPath(graph.rstrip('/')).GetChildren():
+        for attr in node.GetAttributes():
+            if attr.GetName().startswith('inputs:') and attr.GetConnections():
+                name = str(attr.GetPath()).removeprefix(graph)
+                links[name] = []
+                for src in attr.GetConnections():
+                    key = str(src).removeprefix(graph)
+                    if stage.GetAttributeAtPath(src):
+                        links[name].append(key)
+                    else:
+                        missing.append((name, key))
+    result['links'] = links
+    result['missing'] = missing
+    result['gain'] = stage.GetAttributeAtPath(graph+'constant_float.inputs:value').Get()
+    result['joints'] = list(stage.GetAttributeAtPath(graph+'articulation_controller.inputs:jointNames').Get())
     for end in ('front', 'rear'):
         centers = []
         for side in ('left', 'right'):

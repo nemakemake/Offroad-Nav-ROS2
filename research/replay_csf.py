@@ -33,7 +33,7 @@ def make_map(scene, count, *, adaptive=False, iterations=0, clear_boundary=False
     return mapper
 
 
-def observations(path, stats):
+def observations(path, stats, *, full_sensor=False):
     tf = BufferCore(Duration(seconds=2**31))
     last = -1
     for topic, msg, _ in messages(path, {t: TOPICS[t] for t in ('/tf', '/tf_static', '/clock')}):
@@ -65,7 +65,7 @@ def observations(path, stats):
             continue
         raw = cloud_xyz(msg).astype(np.float32)
         raw = raw[np.isfinite(raw).all(axis=1)]
-        yield stamp, raw, transform_points(raw, sensor), sensor.translation, base
+        yield stamp, raw, transform_points(raw, sensor), (sensor if full_sensor else sensor.translation), base
 
 
 def cell(xy):
