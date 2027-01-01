@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 
 import numpy as np
-from analyze_bag import messages
+from analyze_bag import messages, ns
 from route_guard import Route
 
 
@@ -18,6 +18,7 @@ def audit(folder):
           'last', rows[-1]['step'])
     grid = np.load(folder/'gate.npy')
     plans = []
+    positions, commands = [], []
     topics = {'/plan': 'nav_msgs/msg/Path', '/imu/odometry': 'nav_msgs/msg/Odometry',
               '/cmd_vel': 'geometry_msgs/msg/Twist'}
     for topic, msg, _ in messages(folder/'bag', topics):
@@ -25,8 +26,11 @@ def audit(folder):
             plans.append(msg.poses)
         elif topic == '/cmd_vel':
             cmd = msg
+            commands.append(cmd.linear.x)
         else:
             odom = msg
+            p = odom.pose.pose.position
+            positions.append((ns(odom.header.stamp)/1e9, p.x, p.y))
     for poses in plans:
         route = Route(poses)
         costs = grid[route.mask]
@@ -39,6 +43,22 @@ def audit(folder):
         route = Route(poses)
         print('progress, error', route.project(xy[-1]))
     print('net displacement', np.linalg.norm(xy[-1]-xy[0]))
+    # Compare against the actual MoveBase plan, excluding stationary preflight.
+    accepted = [float(line.split()[1]) for line in (folder/'drive.log').read_text().splitlines()
+                if line.startswith('accepted ')]
+    if len(accepted) != 1:
+        raise ValueError('Expected exactly one accepted drive')
+    track = np.array([row for row in positions if row[0] >= accepted[0]])
+    if len(track) < 2 or np.any(np.diff(track[:, 0]) < 0):
+        raise ValueError('Missing odometry or clock reset')
+    if len(plans) != 5:
+        raise ValueError('Expected four candidate plans and a single MoveBase plan')
+    print('odom duration, length, max error', track[-1, 0]-accepted[0],
+          np.linalg.norm(np.diff(track[:, 1:], axis=0), axis=1).sum(),
+          max(route.project(point)[1] for point in track[:, 1:]))
+    print('goal distance', np.linalg.norm(track[-1, 1:]-route.starts[-1]-
+                                         route.axes[-1]*route.lengths[-1]))
+    print('negative, total commands', sum(v < 0 for v in commands), len(commands))
     print('last cmd, odom vx', cmd.linear.x, odom.twist.twist.linear.x)
 
 
