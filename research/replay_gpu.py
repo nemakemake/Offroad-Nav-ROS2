@@ -37,6 +37,9 @@ def config():
 def replay(bag, out, count):
     from replay_csf import observations
     sys.path.insert(0, str(BARAKUDA / 'elevation_mapping_cupy/elevation_mapping_cupy/script'))
+    # Original plugins use the legacy NumPy dtype alias removed in 1.24.
+    if "bool" not in vars(np):
+        np.bool = np.bool_
     from elevation_mapping_cupy import Parameter, ElevationMap
     import cupy as cp
 

@@ -54,3 +54,22 @@ def test_wheel_rotation_crossing_pi_and_quaternion_sign():
     q = Rotation.from_euler('y', [179., 181., 178.], degrees=True).as_quat()
     q[1] *= -1
     np.testing.assert_allclose(np.rad2deg(steps(q)[:, 1]), [2, -3], atol=1e-10)
+
+
+def test_contact_speed_normal_and_slide():
+    from contact_speed import tangent
+    start = np.array([0., 0., 0., 0., 0., 0., 1.])
+    end = start.copy()
+    end[:3] = [.02, .03, -.01]
+    np.testing.assert_allclose(tangent(start, end, .1, np.zeros(3), np.array([0., 0., 1.])),
+                               [.2, .3, 0.])
+
+
+def test_pure_rolling_contact():
+    from contact_speed import tangent
+    from scipy.spatial.transform import Rotation
+    angle = .01
+    start = np.array([0., 0., .3, 0., 0., 0., 1.])
+    end = np.r_[angle*.3, 0., .3, Rotation.from_euler('y', angle).as_quat()]
+    speed = tangent(start, end, .01, np.array([angle*.3, 0., 0.]), np.array([0., 0., 1.]))
+    assert np.linalg.norm(speed) < 1e-5

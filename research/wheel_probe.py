@@ -20,6 +20,8 @@ class WheelProbe:
         if self.robot.count != 1:
             raise RuntimeError('Expected one Barakuda')
         self.names = list(self.robot.shared_metatype.dof_names)
+        links = list(self.robot.shared_metatype.link_names)
+        self.ids = [links.index(w.replace("_joint", "_link")) for w in WHEELS]
         self.controller = og.Controller
         self.output = open(path, 'x', buffering=1)
 
@@ -32,6 +34,7 @@ class WheelProbe:
         if len(cmd) != 4:
             raise ValueError('Missing wheel command')
         row = dict(frame=frame, time=float(sim_time), linear=v, angular_after_gain=w,
+                   poses=self.robot.get_link_transforms()[0, self.ids].tolist(),
                    command=cmd, joints=WHEELS,
                    target=ordered(self.names, self.robot.get_dof_velocity_targets()[0]),
                    actual=ordered(self.names, self.robot.get_dof_velocities()[0]),
