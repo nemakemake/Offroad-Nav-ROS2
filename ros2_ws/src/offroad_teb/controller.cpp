@@ -197,6 +197,7 @@ static double& setting(TebConfig& cfg, const std::string& key) {
   if (key == "min_obstacle_dist") return cfg.obstacles.min_obstacle_dist;
   if (key == "weight_obstacle") return cfg.optim.weight_obstacle;
   if (key == "weight_viapoint") return cfg.optim.weight_viapoint;
+  if (key == "global_plan_viapoint_sep") return cfg.trajectory.global_plan_viapoint_sep;
   if (key == "xy_goal_tolerance") return cfg.goal_tolerance.xy_goal_tolerance;
   if (key == "yaw_goal_tolerance") return cfg.goal_tolerance.yaw_goal_tolerance;
   if (key == "max_global_plan_lookahead_dist") return cfg.trajectory.max_global_plan_lookahead_dist;

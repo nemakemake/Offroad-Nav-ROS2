@@ -1,3 +1,4 @@
+#include "../controller.hpp"
 #include <gtest/gtest.h>
 #include <global_planner/astar.h>
 #include <global_planner/grid_path.h>
@@ -49,4 +50,59 @@ TEST_F(Planner, EndpointNearBorder) {
   search.clearEndpoint(costs, potential, 1, 1, 2);
   EXPECT_TRUE(trace.getPath(potential, 2, 7, 1, 1, path));
 }
+}
+
+// q123 cell centres on an empty local grid. Mirror the bend to catch a
+// direction-specific tuning. This checks TEB, not simulated wheel dynamics.
+TEST(Turn, TracksBothDirections) {
+  for (int sign : {-1, 1}) {
+    offroad::Controller ctrl;
+    EXPECT_DOUBLE_EQ(ctrl.parameter("weight_viapoint"), 1.);
+    ctrl.configure("weight_viapoint", 5.);
+    offroad::Grid grid(200, 200, .15, -15., -15., 0);
+    offroad::Plan path;
+    for (int i = -1; i <= 35; ++i) {
+      offroad::Pose p;
+      p.pose.position.x = (i + .5)*.15;
+      p.pose.position.y = sign*((i == 35 ? 18 : std::clamp(i-2, -1, 17)) + .5)*.15;
+      p.pose.orientation.w = 1.;
+      path.push_back(p);
+    }
+    path.push_back(path.back());
+    ASSERT_TRUE(ctrl.setPlan(path));
+    offroad::Pose robot;
+    robot.pose.position.x = -.03162;
+    robot.pose.position.y = sign*(-.00147);
+    robot.pose.orientation.w = 1.;
+    offroad::Twist v;
+    double yaw = 0;
+    constexpr double dt = .0625;
+    for (int k = 0; k < 186; ++k) {
+      auto& p = robot.pose.position;
+      double error = 100;
+      for (size_t j = 1; j < path.size(); ++j) {
+        auto a = path[j-1].pose.position, b = path[j].pose.position;
+        double dx = b.x-a.x, dy = b.y-a.y;
+        if (dx == 0 && dy == 0) continue;
+        double t = std::clamp(((p.x-a.x)*dx+(p.y-a.y)*dy)/(dx*dx+dy*dy), 0., 1.);
+        error = std::min(error, std::hypot(p.x-a.x-t*dx, p.y-a.y-t*dy));
+      }
+      ASSERT_LE(error, .19);
+      offroad::Plan band;
+      offroad::Twist cmd;
+      std::string reason;
+      ASSERT_TRUE(ctrl.compute(robot, v, grid, cmd, band, reason, true)) << reason;
+      if (ctrl.reached()) break;
+      EXPECT_GE(cmd.linear.x, 0.);
+      v = cmd;
+      double half = dt*v.angular.z/2;
+      double ds = dt*v.linear.x*(half == 0 ? 1. : std::sin(half)/half);
+      p.x += ds*std::cos(yaw+half);
+      p.y += ds*std::sin(yaw+half);
+      yaw += 2*half;
+      robot.pose.orientation.z = std::sin(yaw/2);
+      robot.pose.orientation.w = std::cos(yaw/2);
+    }
+    EXPECT_TRUE(ctrl.reached());
+  }
 }

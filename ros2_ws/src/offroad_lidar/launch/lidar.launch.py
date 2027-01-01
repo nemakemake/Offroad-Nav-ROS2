@@ -64,6 +64,9 @@ def generate_launch_description():
         DeclareLaunchArgument('scene', default_value='easy',
                               choices=['baseline', 'easy', 'medium', 'hard']),
         DeclareLaunchArgument('backend', default_value='nav2', choices=['mbf', 'nav2']),
+        DeclareLaunchArgument('teb_weight_viapoint', default_value='1.0',
+                              choices=['1.0', '5.0'],
+                              description='MBF TEB path weight: original 1.0 or turn trial 5.0'),
         DeclareLaunchArgument('mbf_inflation', default_value='costmap', choices=['costmap', 'legacy']),
         DeclareLaunchArgument('mbf_local_passes', default_value='0', choices=['0', '1', '2']),
         DeclareLaunchArgument('csf_fill_gaps', default_value='false', choices=['true', 'false']),
@@ -81,7 +84,10 @@ def generate_launch_description():
              condition=IfCondition(navigation)),
         Node(package='waypoint_manager', executable='waypoint.py', condition=enabled('mbf')),
         Node(package='mbf_simple_nav', executable='mbf_simple_nav_node',
-             parameters=[str(config.with_name('mbf.yaml'))], condition=enabled('mbf')),
+             parameters=[str(config.with_name('mbf.yaml')), {
+                 'TebLocalPlannerROS.weight_viapoint': ParameterValue(
+                     LaunchConfiguration('teb_weight_viapoint'), value_type=float),
+             }], condition=enabled('mbf')),
         *[Node(package=package, executable=name, name=name,
                parameters=[str(config), planner_options] if name == 'planner_server' else [str(config)],
                condition=enabled('nav2'),
