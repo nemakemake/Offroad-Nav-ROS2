@@ -1,4 +1,6 @@
 #include "../controller.hpp"
+#include "../turn_preference.hpp"
+#include <teb_local_planner/recovery_behaviors.h>
 #include <gtest/gtest.h>
 #include <global_planner/astar.h>
 #include <global_planner/grid_path.h>
@@ -163,4 +165,96 @@ TEST(Turn, OscillationClockAndPlanLifetime) {
   EXPECT_STREQ(ctrl.preferredTurn(), "none");
   ASSERT_TRUE(ctrl.setPlan(path));
   step(delay, -1e-6, "right");
+}
+
+TEST(Turn, FailureDetectorWindowAndClear) {
+  teb_local_planner::FailureDetector detector;
+  detector.setBufferLength(120);
+  offroad::Twist command;
+  auto feed = [&](double v, double w) {
+    command.linear.x = v;
+    command.angular.z = w;
+    detector.update(command, 5., .5, 1., .1, .1);
+    return detector.isOscillating();
+  };
+  for (int i = 0; i < 59; ++i) EXPECT_FALSE(feed(0., i%2 ? -.4 : .4));
+  EXPECT_TRUE(feed(0., -.4));
+  detector.clear();
+  EXPECT_FALSE(detector.isOscillating());
+  for (int i = 0; i < 60; ++i) EXPECT_FALSE(feed(0., i < 30 ? .4 : -.4));
+  EXPECT_TRUE(feed(0., .4));  // second crossing
+  for (int i = 0; i < 120; ++i) feed(0., 0.);
+  EXPECT_FALSE(detector.isOscillating());
+  for (double v : {1., -.1}) {
+    detector.clear();
+    for (int i = 0; i < 120; ++i) EXPECT_FALSE(feed(v, i%2 ? -.4 : .4));
+  }
+}
+
+TEST(Turn, ExpireAfterLastDetection) {
+  offroad::TurnPreference pref;
+  using Dir = offroad::TurnPreference::Direction;
+  constexpr int64_t delay = 10000000000LL;
+  EXPECT_FALSE(pref.update(false, delay, delay, 1.));
+  EXPECT_TRUE(pref.update(true, delay, delay, 1.));
+  EXPECT_TRUE(pref.update(true, delay+1, delay, -1.));
+  EXPECT_EQ(pref.selected, Dir::left);
+  EXPECT_FALSE(pref.update(false, 2*delay, delay, -1.));
+  EXPECT_EQ(pref.selected, Dir::left);
+  EXPECT_TRUE(pref.update(false, 2*delay+1, delay, -1.));
+  EXPECT_EQ(pref.selected, Dir::none);
+  EXPECT_TRUE(pref.update(true, 3*delay, delay, 0.));
+  EXPECT_EQ(pref.selected, Dir::right);
+}
+
+TEST(Turn, DetectorDoesNotForcePreferenceOnStart) {
+  offroad::Controller ctrl;
+  EXPECT_THROW(ctrl.useFailureDetector(0.), std::invalid_argument);
+  ctrl.useFailureDetector(12.);
+  offroad::Grid grid(200, 200, .15, -15., -15., 0);
+  offroad::Plan path(21), band;
+  for (size_t i = 0; i < path.size(); ++i) {
+    path[i].pose.orientation.w = 1.;
+    path[i].pose.position.x = .15*i;
+  }
+  offroad::Twist v, cmd;
+  v.angular.z = 1.e-6;
+  std::string error;
+  for (int i = 0; i < 2; ++i) {
+    ctrl.reset();
+    ASSERT_TRUE(ctrl.setPlan(path));
+    ASSERT_TRUE(ctrl.compute(path.front(), v, grid, cmd, band, error, true, 10000000000LL)) << error;
+    EXPECT_FALSE(ctrl.detectedOscillation());
+    EXPECT_STREQ(ctrl.preferredTurn(), "none");
+  }
+}
+
+// Synthetic alternating headings exercise the real last_cmd -> detector ->
+// preference chain. No velocity is published and no route success is inferred.
+TEST(Turn, AlternatingHeadingActivatesDetector) {
+  offroad::Grid grid(200, 200, .15, -15., -15., 0);
+  offroad::Plan path(2), band;
+  for (auto& pose : path) pose.pose.orientation.w = 1.;
+  path.back().pose.position.x = .15;
+  for (double omega : {-.001, .001}) {
+    offroad::Controller ctrl;
+    ctrl.useFailureDetector(12.);
+    ASSERT_TRUE(ctrl.setPlan(path));
+    offroad::Twist v, cmd;
+    v.angular.z = omega;
+    std::string error;
+    auto robot = path.front();
+    for (int i = 0; i < 60; ++i) {
+      robot.pose.orientation.z = std::sin(i%2 ? -.7 : .7);
+      robot.pose.orientation.w = std::cos(.7);
+      ASSERT_TRUE(ctrl.compute(robot, v, grid, cmd, band, error, true,
+                               10000000000LL + i*83333333LL)) << error;
+      ASSERT_FALSE(ctrl.reached());
+      EXPECT_EQ(ctrl.detectedOscillation(), i == 59);
+      EXPECT_STREQ(ctrl.preferredTurn(), i < 59 ? "none" : (omega > 0 ? "left" : "right"));
+    }
+    ctrl.reset();
+    EXPECT_FALSE(ctrl.detectedOscillation());
+    EXPECT_STREQ(ctrl.preferredTurn(), "none");
+  }
 }

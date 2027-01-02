@@ -11,10 +11,10 @@ from teb_inputs import commands
 from turn_replay import capture
 
 
-def replay(binary, data, period, stamps=None, mode="base"):
+def trace(binary, data, period, stamps=None, mode="base", detector=False):
     args = [binary, '1', str(period), '2', '0.1']
     if stamps is not None:
-        args.append('--timed')
+        args.append('--detector' if detector else '--timed')
         lines = data.splitlines()
         for i, t in enumerate(stamps, -len(stamps)):
             lines[i] += f' {t}'
@@ -24,10 +24,18 @@ def replay(binary, data, period, stamps=None, mode="base"):
     if p.returncode and not (period and p.stderr.endswith('Goal not reached within sample budget\n')):
         raise RuntimeError(p.stderr[-500:])
     rows = [np.fromstring(line, sep=' ') for line in p.stdout.splitlines()]
-    turns = [line.split()[1] for line in p.stderr.splitlines() if line.startswith('preferred ')]
-    if stamps is not None and (len(turns) < len(rows) or len(set(turns)) != 1):
+    states = [line.split()[1:] for line in p.stderr.splitlines() if line.startswith('preferred ')]
+    if stamps is not None and len(states) != len(rows):
+        raise ValueError('Missing preference trace')
+    return rows, states, p.returncode
+
+
+def replay(binary, data, period, stamps=None, mode="base"):
+    rows, states, status = trace(binary, data, period, stamps, mode)
+    turns = [state[0] for state in states]
+    if stamps is not None and len(set(turns)) != 1:
         raise ValueError('Missing or changing preference')
-    return rows, turns[0] if turns else 'none', p.returncode
+    return rows, turns[0] if turns else 'none', status
 
 
 def identical(a, b):

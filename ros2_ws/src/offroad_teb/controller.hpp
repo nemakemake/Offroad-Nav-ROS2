@@ -19,6 +19,8 @@ class Controller {
   Controller();
   ~Controller();
   void reset();
+  void useFailureDetector(double controller_frequency);
+  bool detectedOscillation() const;
   void custom(const Obstacles& msg);
   double parameter(const std::string& key);
   void configure(const std::string& key, double value);

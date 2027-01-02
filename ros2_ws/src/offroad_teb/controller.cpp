@@ -1,4 +1,5 @@
 #include "controller.hpp"
+#include "turn_preference.hpp"
 #include <nav2_costmap_2d/cost_values.hpp>
 #include <teb_local_planner/optimal_planner.h>
 #include <teb_local_planner/recovery_behaviors.h>
@@ -33,17 +34,17 @@ struct Controller::Impl {
   Plan path;
   bool reached = false;
   TebOptimalPlanner planner;
-  int64_t last_oscillation = 0;
+  TurnPreference preference;
+  bool use_detector = false;
   double last_infeasible = 0;
   int failures = 0;
   FailureDetector detector;
   Twist last_cmd;
   bool current_best = false;
-  RotType preferred = RotType::none;
+
 
   void configureBackupModes(int64_t now, const Twist& velocity) {
-    // Barakuda explicitly forces oscillating=true. current_best_ exists only
-    // after a valid command. Keep the original duration check on every cycle.
+    // Preserve forced recovery by default. Both modes feed the same last command.
     if (!cfg.recovery.oscillation_recovery) return;
     double omega = cfg.robot.max_vel_theta;
     double limit = last_cmd.linear.x >= 0 ? cfg.robot.max_vel_x : cfg.robot.max_vel_x_backwards;
@@ -51,10 +52,13 @@ struct Controller::Impl {
       omega = std::max(omega, limit / std::abs(cfg.robot.min_turning_radius));
     detector.update(last_cmd, cfg.robot.max_vel_x, cfg.robot.max_vel_x_backwards, omega,
                     cfg.recovery.oscillation_v_eps, cfg.recovery.oscillation_omega_eps);
-    if (now - last_oscillation >= std::llround(cfg.recovery.oscillation_recovery_min_duration * 1e9))
-      preferred = velocity.angular.z > 0 ? RotType::left : RotType::right;
-    last_oscillation = now;
-    if (current_best) planner.setPreferredTurningDir(preferred);
+    const bool oscillating = use_detector ? detector.isOscillating() : true;
+    const auto duration = std::llround(cfg.recovery.oscillation_recovery_min_duration * 1e9);
+    if (preference.update(oscillating, now, duration, velocity.angular.z) && current_best) {
+      const auto dir = preference.selected;
+      planner.setPreferredTurningDir(dir == TurnPreference::Direction::left ? RotType::left :
+                                     dir == TurnPreference::Direction::right ? RotType::right : RotType::none);
+    }
   }
 
   Impl() {
@@ -235,6 +239,16 @@ void Controller::custom(const Obstacles& msg) {
   }
   impl_->custom.swap(next);
 }
+void Controller::useFailureDetector(double controller_frequency) {
+  const double n = std::round(impl_->cfg.recovery.oscillation_filter_duration * controller_frequency);
+  if (!std::isfinite(n) || n < 1 || n > std::numeric_limits<int>::max())
+    throw std::invalid_argument("Invalid failure detector window");
+  impl_->detector.setBufferLength(static_cast<int>(n));
+  impl_->use_detector = true;
+}
+
+bool Controller::detectedOscillation() const { return impl_->detector.isOscillating(); }
+
 void Controller::reset() {
   impl_->planner.clearPlanner();
   impl_->detector.clear();
@@ -243,8 +257,7 @@ void Controller::reset() {
   impl_->last_cmd = Twist();
   impl_->current_best = false;
   impl_->planner.setPreferredTurningDir(RotType::none);
-  impl_->preferred = RotType::none;
-  impl_->last_oscillation = 0;
+  impl_->preference = {};
   impl_->path.clear();
   impl_->reached = false;
 }
@@ -256,8 +269,8 @@ bool Controller::setPlan(const Plan& path) {
 bool Controller::reached() const { return impl_->reached; }
 
 const char* Controller::preferredTurn() const {
-  if (impl_->preferred == RotType::left) return "left";
-  if (impl_->preferred == RotType::right) return "right";
+  if (impl_->preference.selected == TurnPreference::Direction::left) return "left";
+  if (impl_->preference.selected == TurnPreference::Direction::right) return "right";
   return "none";
 }
 

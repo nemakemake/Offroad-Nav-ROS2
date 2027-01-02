@@ -16,11 +16,13 @@ Pose read_pose() {
 }
 
 int main(int argc, char** argv) {
-  const bool timed = argc == 6 && std::string(argv[5]) == "--timed";
+  const bool detector = argc == 6 && std::string(argv[5]) == "--detector";
+  const bool timed = detector || (argc == 6 && std::string(argv[5]) == "--timed");
   if (argc < 2 || (argc > 5 && !timed)) return 2;
   const double dt = argc >= 3 ? std::stod(argv[2]) : 0.;
   if (!std::isfinite(dt) || dt < 0 || dt > .2) return 2;
   Controller controller;
+  if (detector) controller.useFailureDetector(12.);
   controller.configure("weight_viapoint", std::stod(argv[1]));
   if (argc >= 4) controller.configure("max_global_plan_lookahead_dist", std::stod(argv[3]));
   if (argc >= 5) controller.configure("global_plan_viapoint_sep", std::stod(argv[4]));
@@ -59,7 +61,8 @@ int main(int argc, char** argv) {
     Plan result;
     std::string error;
     const bool ok = controller.compute(pose, velocity, grid, cmd, result, error, true, now);
-    if (timed) std::cerr << "preferred " << controller.preferredTurn() << '\n';
+    if (timed && ok && !controller.reached())
+      std::cerr << "preferred " << controller.preferredTurn() << ' ' << controller.detectedOscillation() << '\n';
     if (dt && ok && controller.reached()) return 0;
     if (!ok || result.size()<2) {
       std::cerr << "sample " << i << ": " << error << std::endl;

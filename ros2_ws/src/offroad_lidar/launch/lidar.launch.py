@@ -66,6 +66,9 @@ def generate_launch_description():
         DeclareLaunchArgument('scene', default_value='easy',
                               choices=['baseline', 'easy', 'medium', 'hard']),
         DeclareLaunchArgument('backend', default_value='nav2', choices=['mbf', 'nav2']),
+        DeclareLaunchArgument('teb_failure_detector', default_value='false',
+                              choices=['true', 'false'],
+                              description='Experimental Barakuda FailureDetector with ROS recovery clock'),
         DeclareLaunchArgument('teb_oscillation_ros_time', default_value='false',
                               choices=['true', 'false'],
                               description='Use ROS node clock for Barakuda turn preference only'),
@@ -90,6 +93,8 @@ def generate_launch_description():
         Node(package='waypoint_manager', executable='waypoint.py', condition=enabled('mbf')),
         Node(package='mbf_simple_nav', executable='mbf_simple_nav_node',
              parameters=[str(config.with_name('mbf.yaml')), {
+                 'TebLocalPlannerROS.use_failure_detector': ParameterValue(
+                     LaunchConfiguration('teb_failure_detector'), value_type=bool),
                  'TebLocalPlannerROS.oscillation_ros_time': ParameterValue(
                      LaunchConfiguration('teb_oscillation_ros_time'), value_type=bool),
                  'TebLocalPlannerROS.weight_viapoint': ParameterValue(

@@ -170,7 +170,22 @@ class TebLocalPlanner : public mbf_simple_core::SimpleController {
     map_.subscribe(node, "mbf_local_costmap");
     rcl_interfaces::msg::ParameterDescriptor clock_option;
     clock_option.read_only = true;
-    if (node->declare_parameter<bool>("TebLocalPlannerROS.oscillation_ros_time", false, clock_option))
+    const bool detector = node->declare_parameter<bool>("TebLocalPlannerROS.use_failure_detector", false, clock_option);
+    const bool ros_time = node->declare_parameter<bool>("TebLocalPlannerROS.oscillation_ros_time", false, clock_option);
+    if (detector) {
+      // MBF 1.2.1 loads plugins before declaring controller_frequency.
+      // Read its YAML override without declaring the server's parameter here.
+      double frequency = 12.;  // bundled mbf.yaml
+      const auto& overrides = node->get_node_parameters_interface()->get_parameter_overrides();
+      if (node->has_parameter("controller_frequency"))
+        frequency = node->get_parameter("controller_frequency").as_double();
+      else if (auto it = overrides.find("controller_frequency"); it != overrides.end())
+        frequency = it->second.get<double>();
+      controller_.useFailureDetector(frequency);
+      RCLCPP_INFO(node->get_logger(), "TEB FailureDetector enabled at %.3f Hz", frequency);
+    }
+    // The detector needs a running clock to expire its preference even for unstamped poses.
+    if (ros_time || detector)
       oscillation_clock_ = node->get_clock();
     for (std::string key : {"max_vel_x", "max_vel_theta", "min_obstacle_dist", "weight_obstacle",
                             "weight_viapoint", "xy_goal_tolerance", "yaw_goal_tolerance",
