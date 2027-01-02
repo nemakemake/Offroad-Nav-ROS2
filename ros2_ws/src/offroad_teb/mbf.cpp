@@ -159,6 +159,7 @@ class GlobalPlanner : public mbf_simple_core::SimplePlanner {
 class TebLocalPlanner : public mbf_simple_core::SimpleController {
   MapInput map_;
   Controller controller_;
+  rclcpp::Clock::SharedPtr oscillation_clock_;
   rclcpp::Subscription<Obstacles>::SharedPtr custom_;
   rclcpp::node_interfaces::PostSetParametersCallbackHandle::SharedPtr callback_;
   std::map<std::string,std::string> keys_;
@@ -167,6 +168,10 @@ class TebLocalPlanner : public mbf_simple_core::SimpleController {
  public:
   void initialize(std::string, const std::shared_ptr<::TF>& tf, const rclcpp::Node::SharedPtr& node) override {
     map_.subscribe(node, "mbf_local_costmap");
+    rcl_interfaces::msg::ParameterDescriptor clock_option;
+    clock_option.read_only = true;
+    if (node->declare_parameter<bool>("TebLocalPlannerROS.oscillation_ros_time", false, clock_option))
+      oscillation_clock_ = node->get_clock();
     for (std::string key : {"max_vel_x", "max_vel_theta", "min_obstacle_dist", "weight_obstacle",
                             "weight_viapoint", "xy_goal_tolerance", "yaw_goal_tolerance",
                             "max_global_plan_lookahead_dist"}) {
@@ -241,7 +246,9 @@ class TebLocalPlanner : public mbf_simple_core::SimpleController {
     Path path;
     path.header = robot.header;
     try {
-      if (!controller_.compute(robot, velocity.twist, *grid, cmd.twist, path.poses, message, true))
+      std::optional<int64_t> now;
+      if (oscillation_clock_) now = oscillation_clock_->now().nanoseconds();
+      if (!controller_.compute(robot, velocity.twist, *grid, cmd.twist, path.poses, message, true, now))
         return Control::NO_VALID_CMD;
     } catch (const std::exception& e) {
       message = e.what();

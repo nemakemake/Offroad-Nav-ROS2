@@ -16,13 +16,14 @@ Pose read_pose() {
 }
 
 int main(int argc, char** argv) {
-  if (argc < 2 || argc > 5) return 2;
+  const bool timed = argc == 6 && std::string(argv[5]) == "--timed";
+  if (argc < 2 || (argc > 5 && !timed)) return 2;
   const double dt = argc >= 3 ? std::stod(argv[2]) : 0.;
   if (!std::isfinite(dt) || dt < 0 || dt > .2) return 2;
   Controller controller;
   controller.configure("weight_viapoint", std::stod(argv[1]));
   if (argc >= 4) controller.configure("max_global_plan_lookahead_dist", std::stod(argv[3]));
-  if (argc == 5) controller.configure("global_plan_viapoint_sep", std::stod(argv[4]));
+  if (argc >= 5) controller.configure("global_plan_viapoint_sep", std::stod(argv[4]));
   std::cin.exceptions(std::ios::badbit | std::ios::failbit);
   int n, width, height, count;
   double x, y, resolution;
@@ -48,9 +49,17 @@ int main(int argc, char** argv) {
       pose = state;
       velocity = previous;
     }
+    std::optional<int64_t> now;
+    if (timed) {
+      int64_t stamp;
+      std::cin >> stamp;
+      if (stamp < 0) return 2;
+      now = stamp;
+    }
     Plan result;
     std::string error;
-    const bool ok = controller.compute(pose, velocity, grid, cmd, result, error, true);
+    const bool ok = controller.compute(pose, velocity, grid, cmd, result, error, true, now);
+    if (timed) std::cerr << "preferred " << controller.preferredTurn() << '\n';
     if (dt && ok && controller.reached()) return 0;
     if (!ok || result.size()<2) {
       std::cerr << "sample " << i << ": " << error << std::endl;

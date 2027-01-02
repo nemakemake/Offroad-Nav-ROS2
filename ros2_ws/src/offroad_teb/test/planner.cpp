@@ -131,3 +131,36 @@ TEST(Turn, LocalWindowAndHeading) {
   EXPECT_NEAR(goal.position.y, 0., 1e-8);
   EXPECT_NEAR(2*std::atan2(goal.orientation.z, goal.orientation.w), std::acos(0.), 1e-8);
 }
+
+TEST(Turn, OscillationClockAndPlanLifetime) {
+  offroad::Grid grid(200, 200, .15, -15., -15., 0);
+  offroad::Plan path(21);
+  for (size_t i = 0; i < path.size(); ++i) {
+    path[i].pose.orientation.w = 1.;
+    path[i].pose.position.x = .15*i;
+  }
+  offroad::Controller ctrl;
+  auto step = [&](int64_t ns, double omega, const char* expected) {
+    offroad::Twist v, cmd;
+    v.angular.z = omega;
+    offroad::Plan band;
+    std::string error;
+    ASSERT_TRUE(ctrl.compute(path.front(), v, grid, cmd, band, error, true, ns)) << error;
+    EXPECT_STREQ(ctrl.preferredTurn(), expected);
+    ASSERT_FALSE(band.empty());
+    EXPECT_EQ(band.front().header.stamp.sec, 0);
+  };
+  constexpr int64_t delay = 10000000000LL;
+  ASSERT_TRUE(ctrl.setPlan(path));
+  step(delay-1, 1e-6, "none");
+  step(delay, 1e-6, "none");  // Only 1 ns since previous call.
+  step(2*delay, 1e-6, "left");
+  ASSERT_TRUE(ctrl.setPlan(path));
+  step(2*delay+1, -1e-6, "left");
+  step(3*delay, -1e-6, "left");
+  step(4*delay, 0., "right");
+  ctrl.reset();
+  EXPECT_STREQ(ctrl.preferredTurn(), "none");
+  ASSERT_TRUE(ctrl.setPlan(path));
+  step(delay, -1e-6, "right");
+}

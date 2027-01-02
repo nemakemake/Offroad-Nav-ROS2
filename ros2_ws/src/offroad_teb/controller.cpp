@@ -33,14 +33,15 @@ struct Controller::Impl {
   Plan path;
   bool reached = false;
   TebOptimalPlanner planner;
-  double last_oscillation = 0, last_infeasible = 0;
+  int64_t last_oscillation = 0;
+  double last_infeasible = 0;
   int failures = 0;
   FailureDetector detector;
   Twist last_cmd;
   bool current_best = false;
   RotType preferred = RotType::none;
 
-  void configureBackupModes(double now, const Twist& velocity) {
+  void configureBackupModes(int64_t now, const Twist& velocity) {
     // Barakuda explicitly forces oscillating=true. current_best_ exists only
     // after a valid command. Keep the original duration check on every cycle.
     if (!cfg.recovery.oscillation_recovery) return;
@@ -50,7 +51,7 @@ struct Controller::Impl {
       omega = std::max(omega, limit / std::abs(cfg.robot.min_turning_radius));
     detector.update(last_cmd, cfg.robot.max_vel_x, cfg.robot.max_vel_x_backwards, omega,
                     cfg.recovery.oscillation_v_eps, cfg.recovery.oscillation_omega_eps);
-    if (now - last_oscillation >= cfg.recovery.oscillation_recovery_min_duration)
+    if (now - last_oscillation >= std::llround(cfg.recovery.oscillation_recovery_min_duration * 1e9))
       preferred = velocity.angular.z > 0 ? RotType::left : RotType::right;
     last_oscillation = now;
     if (current_best) planner.setPreferredTurningDir(preferred);
@@ -254,8 +255,15 @@ bool Controller::setPlan(const Plan& path) {
 }
 bool Controller::reached() const { return impl_->reached; }
 
+const char* Controller::preferredTurn() const {
+  if (impl_->preferred == RotType::left) return "left";
+  if (impl_->preferred == RotType::right) return "right";
+  return "none";
+}
+
 bool Controller::compute(const Pose& robot, const Twist& velocity, Grid& grid,
-    Twist& command, Plan& optimized, std::string& error, bool check_goal) {
+    Twist& command, Plan& optimized, std::string& error, bool check_goal,
+    std::optional<int64_t> oscillation_time_ns) {
   auto& state = *impl_;
   const auto& cfg = state.cfg;
   command = Twist();
@@ -287,7 +295,9 @@ bool Controller::compute(const Pose& robot, const Twist& velocity, Grid& grid,
     state.planner.clearPlanner();
     return true;
   }
-  state.configureBackupModes(rclcpp::Time(robot.header.stamp).seconds(), velocity);
+  // Do not retimestamp measurements, costmap checks or failure handling.
+  const auto now = oscillation_time_ns ? *oscillation_time_ns : rclcpp::Time(robot.header.stamp).nanoseconds();
+  state.configureBackupModes(now, velocity);
   state.current_best = false;
   state.updateObstacles(PoseSE2(robot.pose), grid, 15.);
   state.obstacles.insert(state.obstacles.end(), state.custom.begin(), state.custom.end());

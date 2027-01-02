@@ -33,7 +33,7 @@ elif not sys.argv[3:]:
     pos = source.index('if (!teb_.isInit())', start)
     source = source[:pos] + 'if (probe("cold")) teb_.clearTimedElasticBand();\n  ' + source[pos:]
     for call, mode in [('AddEdgesTimeOptimal', 'no_time'), ('AddEdgesShortestPath', 'no_length'),
-                       ('AddEdgesViaPoints', 'no_via')]:
+                       ('AddEdgesViaPoints', 'no_via'), ('AddEdgesPreferRotDir', 'no_preference')]:
         key = call + '();'
         if source.count(key) != 1:
             raise ValueError(key)
