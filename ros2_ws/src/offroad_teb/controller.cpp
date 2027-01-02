@@ -96,27 +96,29 @@ struct Controller::Impl {
   // The simulator supplies a common odom frame. Preserve the original first
   // local minimum, cumulative lookahead and three-segment circular mean.
   Plan localPlan(const Pose& robot, double radius) {
-    auto distance = [&](const Pose& p) {
-      return distance_points2d(robot.pose.position, p.pose.position);
+    auto squared = [&](const Pose& p) {
+      const auto dx = robot.pose.position.x - p.pose.position.x;
+      const auto dy = robot.pose.position.y - p.pose.position.y;
+      return dx*dx + dy*dy;
     };
     const auto& tr = cfg.trajectory;
     auto first = std::find_if(path.begin(), path.end(), [&](const Pose& p) {
-      return distance(p) < tr.global_plan_prune_distance;
+      return squared(p) < tr.global_plan_prune_distance * tr.global_plan_prune_distance;
     });
     if (first != path.end()) path.erase(path.begin(), first);
     size_t i = 0;
-    double best = distance(path.front());
+    double best = squared(path.front());
     for (size_t j = 1; j < path.size(); ++j) {
-      const double d = distance(path[j]);
-      if (best * best < .05 && d > best) break;
+      const double d = squared(path[j]);
+      if (best < .05 && d > best) break;
       if (d < best) { best = d; i = j; }
     }
     Plan local;
     double length = 0;
-    while (i < path.size() && best <= radius &&
+    while (i < path.size() && best <= radius * radius &&
            (tr.max_global_plan_lookahead_dist <= 0 || length <= tr.max_global_plan_lookahead_dist)) {
       local.push_back(path[i]);
-      best = distance(path[i]);
+      best = squared(path[i]);
       if (i > 0) length += distance_points2d(path[i-1].pose.position, path[i].pose.position);
       ++i;
     }
@@ -267,7 +269,10 @@ bool Controller::compute(const Pose& robot, const Twist& velocity, Grid& grid,
     return false;
   };
   if (state.path.empty()) return fail("No global path");
-  auto local = state.localPlan(robot, .85 * 15.);
+  // ROS 1 transformGlobalPlan uses the longer side of the current local grid.
+  const double half_extent = .5 * std::max(grid.getSizeInCellsX(), grid.getSizeInCellsY())
+                             * grid.getResolution();
+  auto local = state.localPlan(robot, .85 * half_extent);
   if (local.empty()) return fail("Path outside local costmap");
   const auto& tolerance = cfg.goal_tolerance;
   const auto& goal = state.path.back().pose;

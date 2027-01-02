@@ -106,3 +106,28 @@ TEST(Turn, TracksBothDirections) {
     EXPECT_TRUE(ctrl.reached());
   }
 }
+
+// ROS 1 includes one point beyond 85% of half the longer map side.
+// Orientation comes from the next three segments, not the terminal quaternion.
+TEST(Turn, LocalWindowAndHeading) {
+  offroad::Controller ctrl;
+  ctrl.configure("max_global_plan_lookahead_dist", 5.);
+  offroad::Grid grid(162, 150, .05, -1.6, -3.75, 0);
+  offroad::Plan path, band;
+  for (int i = 0; i <= 44; ++i) {
+    offroad::Pose p;
+    p.pose.position.x = std::min(i, 35) * .1;
+    p.pose.position.y = std::max(i-35, 0) * .1;
+    p.pose.orientation.w = 1.;
+    path.push_back(p);
+  }
+  ASSERT_TRUE(ctrl.setPlan(path));
+  offroad::Twist command;
+  std::string error;
+  ASSERT_TRUE(ctrl.compute(path.front(), offroad::Twist(), grid, command, band, error, true)) << error;
+  ASSERT_FALSE(band.empty());
+  const auto& goal = band.back().pose;
+  EXPECT_NEAR(goal.position.x, 3.5, 1e-8);
+  EXPECT_NEAR(goal.position.y, 0., 1e-8);
+  EXPECT_NEAR(2*std::atan2(goal.orientation.z, goal.orientation.w), std::acos(0.), 1e-8);
+}

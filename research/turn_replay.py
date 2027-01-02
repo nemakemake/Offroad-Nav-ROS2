@@ -15,7 +15,8 @@ def pose(p):
     return (p.position.x, p.position.y, q.x, q.y, q.z, q.w)
 
 
-def capture(folder):
+def capture(folder, *, match_xy=False):
+    history = []
     topics = {k: 'nav_msgs/msg/Path' for k in ('/plan', '/teb_trajectory')}
     topics[ODOM] = TOPICS[ODOM]
     latest = plan = None
@@ -25,6 +26,9 @@ def capture(folder):
             raise ValueError('Expected odom')
         if topic == ODOM:
             latest = t, msg.twist.twist
+            if match_xy:
+                history.append((t, pose(msg.pose.pose)[:2], latest[1]))
+                history = history[-16:]
         elif topic == '/plan':
             if samples:
                 raise ValueError('Expected one active plan')
@@ -33,6 +37,11 @@ def capture(folder):
             if not latest or not plan or not 0 <= t-latest[0] <= 100_000_000:
                 raise ValueError('Missing plan or fresh odometry')
             v = latest[1]
+            if match_xy:
+                # A/B diagnostic only. Never search by agreement with recorded commands.
+                xy = pose(msg.poses[0].pose)[:2]
+                candidates = (item for item in reversed(history) if 0 <= t-item[0] <= 100_000_000)
+                v = min(candidates, key=lambda item: np.linalg.norm(np.subtract(item[1], xy)))[2]
             samples.append((*pose(msg.poses[0].pose), v.linear.x, v.linear.y, v.angular.z))
             recorded.append(np.array([pose(p.pose)[:2] for p in msg.poses]))
     meta = json.loads((folder/'path.json').read_text())['mbf_local_costmap']['metadata']
